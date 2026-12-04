@@ -454,6 +454,24 @@ class OutputContractTests(AdminBoundaryTestCase):
         }]}
         self.assertEqual(ab.geojson_bbox(payload), [100.0, 20.0, 105.5, 25.5])
 
+    def test_full_payload_with_children_only_keeps_parent_identity(self):
+        """Real DataV ``<adcode>_full.json`` only contains child features, never the parent."""
+        gansu_children_only = {
+            'type': 'FeatureCollection',
+            'features': [
+                _feature(620100, '兰州市', 'city', 102.6, 35.6, 104.6, 37.1, parent=620000),
+                _feature(620900, '酒泉市', 'city', 92.3, 38.1, 100.3, 42.8, parent=620000),
+            ],
+        }
+        url = 'https://geo.datav.aliyun.com/areas_v3/bound/620000_full.json'
+        result = ab.fetch_admin_boundary(
+            '甘肃省', include_sub_districts=True, cache_dir=self.cache,
+            fetcher=FakeFetcher({url: gansu_children_only}))
+        self.assertEqual(result['adcode'], 620000)
+        self.assertEqual(result['name'], '甘肃省')
+        self.assertEqual(result['level'], 'province')
+        self.assertEqual([d['adcode'] for d in result['sub_districts']], [620100, 620900])
+
 
 # ----------------------------------------------------------------------------------------------
 # Dependency discipline and MCP contract

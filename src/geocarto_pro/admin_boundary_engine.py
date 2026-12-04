@@ -669,11 +669,20 @@ def _feature_properties(payload, adcode=None):
 
 
 def _region_identity(payload, adcode, region):
-    """Resolve the display name and level from the payload, falling back to the static table."""
-    properties = _feature_properties(payload, adcode)
-    name = str(properties.get('name') or '').strip() or (region or {}).get('name')
-    level = str(properties.get('level') or '').strip() or (region or {}).get('level') \
-        or infer_level(adcode)
+    """Resolve the display name and level for ``adcode`` without stealing a child feature's identity.
+
+    Real DataV ``<adcode>_full.json`` files only contain child districts (e.g. ``620000_full.json``
+    contains Lanzhou ``620100`` .. Gannan ``623000`` without a parent ``620000`` feature).  When
+    the matched feature carries a different adcode, keep the queried region's own name and level.
+    """
+    wanted = _as_adcode(adcode)
+    properties = _feature_properties(payload, wanted)
+    prop_adcode = _as_adcode(properties.get('adcode'))
+    props_match_target = (wanted is None) or (prop_adcode is None) or (prop_adcode == wanted)
+    prop_name = str(properties.get('name') or '').strip() if props_match_target else ''
+    prop_level = str(properties.get('level') or '').strip() if props_match_target else ''
+    name = prop_name or (region or {}).get('name') or (_ADCODE_TO_NAME.get(wanted) if wanted else None)
+    level = prop_level or (region or {}).get('level') or infer_level(wanted)
     return name, level
 
 
