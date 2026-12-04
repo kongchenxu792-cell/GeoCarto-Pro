@@ -38,6 +38,11 @@
 
 ![浙江省杭州市人口热力分布图](docs/images/showcase_hangzhou_pop.jpg)
 
+### 3. 甘肃省土地利用类型空间分布浮雕图（2021 年 · 零本地数据免梯子）
+> 狭长斜向省域极端几何实机压测：由 T17 `fetch_admin_boundary` 免梯子直连阿里云 DataV GeoAtlas 拉取甘肃省及 14 地州市 Albers 边界 + 开放 ESA WorldCover 2021，`World Hillshade` 置底 + `Multiply` 正片叠底呈现祁连山/河西走廊/黄土高原立体浮雕，T05 自动将图例避让至左下空白区（`BL`）彻底消除庆阳市压盖，14 地州市水平白晕圈中文标注（300 DPI，零告警）。
+
+![甘肃省土地利用类型空间分布浮雕图](docs/images/showcase_gansu_landcover.jpg)
+
 ---
 
 ## 插件 UI 与 ArcGIS Pro 活 UI 实机界面

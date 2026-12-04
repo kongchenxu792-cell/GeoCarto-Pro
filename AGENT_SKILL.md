@@ -106,11 +106,16 @@ Agents without MCP support can call `http://127.0.0.1:18765` directly (or via
      `assemble_multipanel` (with national locator & South China Sea ten-dash inset).
    - Multi-period or multi-factor comparison -> `plan_multipanel_layout(family="small_multiples")`
      with shared extent, shared legend, and outer-edge-only graticules.
-4. **Resampling Discipline**: Use `bilinear` for continuous rasters (DEM, population, NDVI) and
-   `nearest` for categorical land cover (CLCD, ESA WorldCover, CNLUCC).
-5. **Visual Inspection Before Completion**: Always export at 300 DPI and inspect the resulting PNG
+4. **Resampling & 3D Relief Discipline**: Use `bilinear` for continuous rasters (DEM, population, NDVI) and
+   `nearest` for categorical land cover (CLCD, ESA WorldCover, CNLUCC). Always add `World Hillshade`
+   with `position: "bottom"` and apply `blend_mode: "Multiply"` (with subtle transparency ~6–10%) to
+   the thematic raster so mountainous relief shines through instead of looking flat and sticker-like.
+5. **Visual Inspection & No GUI Clicking**: Always export at 300 DPI and inspect the resulting PNG
    for label collisions, legend wrapping, clipped extents, or missing color swatches before
-   reporting completion.
+   reporting completion. Never attempt mouse/keyboard GUI automation (`Alt+F`, clicking ribbons) on
+   ArcGIS Pro; if `/project/ensure` reports an already-open project, ask the user whether to reuse
+   the open project or close it first. Always create a fresh layout name when re-assembling a layout
+   from scratch so old elements do not linger underneath.
 
 
 ---

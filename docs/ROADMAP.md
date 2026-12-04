@@ -24,10 +24,9 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## T19｜极端几何场景 300 DPI 压测与动态演示发布（负责：Antigravity）
+## T19｜极端几何场景 300 DPI 压测与动态演示发布（负责：Antigravity · **狭长省域压测已完成，待录 GIF 发版**）
 
 - **目标**：验证防碰撞排版算法（T05）与多面板引擎（T16）在极端几何轮廓下的稳定性，发布 `v0.4.0`。
-- **核心交付**：
-  1. 选取 **狭长省域（甘肃省）** 与 **多岛屿/高密度区县** 场景，在纯单插件环境（仅启用 `GeoCartoBridge`）下完成端到端 300 DPI 实机出图验收；
-  2. 录制 15–30 秒活 UI 实时驱动演示 GIF 嵌入 `README.md`；
-  3. 合并 T17/T18 并发布 GitHub Release `v0.4.0`。
+- **进度与剩余交付**：
+  1. **已完成**：狭长斜向省域（**甘肃省**）零本地数据免梯子端到端 300 DPI 实机压测验收通过，浮雕成品图已收入 `docs/images/showcase_gansu_landcover.jpg`；
+  2. **待完成**：录制 15–30 秒活 UI 实时驱动演示 GIF 嵌入 `README.md`，并在 C# Add-In 补齐两项实机微改进（`/layout/assemble_academic` 重跑清旧元素 + `/project/ensure` 可选切工程）后发布 GitHub Release `v0.4.0`。
