@@ -1,192 +1,29 @@
-"""Zero-friction MCP configuration generator for GeoCarto-Pro on any Windows machine.
+"""Compatibility launcher for :mod:geocarto_pro.setup_mcp.
 
-Automatically reads the ArcGIS Pro installation path from the Windows registry
-(``HKLM\\SOFTWARE\\ESRI\\ArcGISPro`` -> ``InstallDir``), locates ``arcgispro-py3\\python.exe``
-and this repository's ``scripts/mcp_server.py``, checks whether ``GeoCartoBridge`` is running,
-and outputs / copies / merges the exact ``mcpServers`` JSON block.
+The implementation lives in `src/geocarto_pro/setup_mcp.py`.  This file keeps the
+three historical launch styles working unchanged:
 
-Pure Python standard library; zero third-party dependencies.
+* `python scripts/setup_mcp.py`
+* `from scripts import setup_mcp`
+* `sys.path.insert(0, "scripts"); import setup_mcp`
 """
 
-import argparse
-import json
-import os
-import secrets
-import shutil
-import subprocess
+from __future__ import annotations
+
 import sys
-import urllib.request
 from pathlib import Path
 
-__all__ = [
-    'detect_arcgis_pro_dir',
-    'detect_arcgis_python',
-    'build_mcp_config',
-    'merge_mcp_config_file',
-    'probe_bridge_health',
-    'main',
-]
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
 
-_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+from geocarto_pro import setup_mcp as _impl  # noqa: E402
 
-
-def detect_arcgis_pro_dir():
-    """Return the ArcGIS Pro installation directory from Windows registry or common drives."""
-    try:
-        import winreg
-        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-            for subkey in (r'SOFTWARE\ESRI\ArcGISPro', r'SOFTWARE\WOW6432Node\ESRI\ArcGISPro'):
-                try:
-                    with winreg.OpenKey(root, subkey) as key:
-                        value, _ = winreg.QueryValueEx(key, 'InstallDir')
-                        if value and Path(value).is_dir():
-                            return Path(value)
-                except OSError:
-                    continue
-    except ImportError:
-        pass
-
-    for drive in ('C', 'D', 'E', 'F'):
-        candidate = Path('%s:\\Program Files\\ArcGIS\\Pro' % drive)
-        if candidate.is_dir():
-            return candidate
-    return None
-
-
-def detect_arcgis_python(pro_dir=None):
-    """Return the path to ArcGIS Pro's ``arcgispro-py3\\python.exe``, or fallback to current Python."""
-    base = Path(pro_dir) if pro_dir is not None else detect_arcgis_pro_dir()
-    if base is not None:
-        py = base / 'bin' / 'Python' / 'envs' / 'arcgispro-py3' / 'python.exe'
-        if py.is_file():
-            return str(py)
-    if Path(sys.executable).is_file():
-        return str(Path(sys.executable).resolve())
-    found = shutil.which('python')
-    return found or 'python'
-
-
-def build_mcp_config(repo_root=None, python_exe=None, port=18765, token=None, data_root=None):
-    """Build a ready-to-paste ``mcpServers`` dict with exact absolute paths."""
-    root = Path(repo_root).resolve() if repo_root is not None else Path(__file__).resolve().parents[1]
-    script_path = str((root / 'scripts' / 'mcp_server.py').resolve())
-    py_path = str(python_exe) if python_exe is not None else detect_arcgis_python()
-    env = {'GEOCARTO_BRIDGE_PORT': str(int(port))}
-    if token:
-        env['GEOCARTO_BRIDGE_TOKEN'] = str(token)
-    if data_root:
-        env['GEOCARTO_DATA_ROOT'] = str(data_root)
-    return {
-        'mcpServers': {
-            'geocarto-pro': {
-                'command': py_path,
-                'args': [script_path],
-                'env': env,
-            }
-        }
-    }
-
-
-def merge_mcp_config_file(target_path, config):
-    """Merge ``config['mcpServers']['geocarto-pro']`` into an existing JSON file without clobbering others."""
-    path = Path(target_path)
-    existing = {}
-    if path.is_file():
-        raw = path.read_text(encoding='utf-8').strip()
-        if raw:
-            existing = json.loads(raw)
-            if not isinstance(existing, dict):
-                raise ValueError('Existing MCP config must be a JSON object: %s' % path)
-    servers = existing.get('mcpServers')
-    if not isinstance(servers, dict):
-        servers = {}
-        existing['mcpServers'] = servers
-    servers.update(config['mcpServers'])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    return str(path)
-
-
-def probe_bridge_health(port=18765, timeout=1.5):
-    """Quick proxy-bypass loopback probe to check if GeoCartoBridge is already running in Pro."""
-    url = 'http://127.0.0.1:%d/health' % int(port)
-    try:
-        resp = _LOOPBACK_OPENER(urllib.request.Request(url, method='GET'), timeout=timeout)
-        try:
-            body = json.loads(resp.read().decode('utf-8'))
-            return body.get('data') if isinstance(body, dict) and body.get('ok') else None
-        finally:
-            resp.close()
-    except Exception:
-        return None
-
-
-def _copy_to_clipboard(text):
-    """Copy ``text`` to Windows clipboard via ``clip.exe``; returns True on success."""
-    clip = shutil.which('clip')
-    if not clip:
-        return False
-    try:
-        proc = subprocess.run([clip], input=text.encode('utf-16le'), check=True, timeout=5)
-        return proc.returncode == 0
-    except Exception:
-        return False
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description='Auto-detect ArcGIS Pro Python and generate GeoCarto-Pro MCP JSON config.'
-    )
-    parser.add_argument('--port', type=int, default=int(os.environ.get('GEOCARTO_BRIDGE_PORT', '18765')))
-    parser.add_argument('--token', default=os.environ.get('GEOCARTO_BRIDGE_TOKEN'))
-    parser.add_argument('--generate-token', action='store_true',
-                        help='Generate a high-entropy random GEOCARTO_BRIDGE_TOKEN for safer local auth')
-    parser.add_argument('--data-root', default=os.environ.get('GEOCARTO_DATA_ROOT'))
-    parser.add_argument('--write', help='Optional target MCP JSON file to merge into')
-    parser.add_argument('--clipboard', action='store_true', help='Copy generated JSON to Windows clipboard')
-    args = parser.parse_args(argv)
-
-    token = args.token
-    generated_token = False
-    if args.generate_token and not token:
-        token = secrets.token_urlsafe(24)
-        generated_token = True
-
-    config = build_mcp_config(port=args.port, token=token, data_root=args.data_root)
-    text = json.dumps(config, ensure_ascii=False, indent=2)
-
-    print('=' * 68)
-    print('GeoCarto-Pro MCP Config Generator (Auto-detect ArcGIS Pro Python)')
-    print('=' * 68)
-    entry = config['mcpServers']['geocarto-pro']
-    print('ArcGIS Pro Python :', entry['command'])
-    print('MCP Server Script :', entry['args'][0])
-
-    health = probe_bridge_health(port=args.port)
-    if health:
-        print('ArcGIS Pro Bridge : [ONLINE] GeoCartoBridge v%s (Pro %s, project_open=%s)' % (
-            health.get('addin_version', '?'), health.get('pro_version', '?'), health.get('project_open')))
-    else:
-        print('ArcGIS Pro Bridge : [OFFLINE] Install GeoCartoBridge.esriAddinX and start ArcGIS Pro')
-
-    if generated_token:
-        print('\n[Security] Generated random GEOCARTO_BRIDGE_TOKEN:')
-        print('  Run once in PowerShell before restarting ArcGIS Pro:')
-        print('  setx GEOCARTO_BRIDGE_TOKEN "%s"' % token)
-    elif not token:
-        print('\n[Security Tip] Token auth is currently disabled. For shared/untrusted machines, rerun with --generate-token.')
-
-    print('\n--- 复制以下 JSON 粘贴到 Cursor / Claude Code / Trae / Cherry Studio 等 MCP 配置 ---\n')
-    print(text)
-
-    if args.write:
-        written = merge_mcp_config_file(args.write, config)
-        print('\n[已写入配置文件] -> %s' % written)
-    if args.clipboard:
-        if _copy_to_clipboard(text):
-            print('\n[已自动复制到剪贴板！] 直接 Ctrl+V 粘贴到你的 Agent MCP 配置中即可。')
-    return 0
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == "__main__":
+    _main = getattr(_impl, "main", None)
+    if _main is not None:
+        raise SystemExit(_main())
+else:
+    # Reuse the exact module object so monkeypatching module constants and any
+    # module-level caches keeps behaving like the pre-migration code.
+    sys.modules[__name__] = _impl

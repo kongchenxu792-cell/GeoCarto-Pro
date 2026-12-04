@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "engine": "GeoCarto-Pro Cartographic Ruleset",
+  "paper_standards_mm": {
+    "a3_landscape": [420.0, 297.0],
+    "a4_landscape": [297.0, 210.0],
+    "a4_portrait": [210.0, 297.0]
+  },
+  "typography": {
+    "chinese_font": "SimSun",
+    "latin_font": "Times New Roman",
+    "journal_compact_pt": {
+      "title": 22.0,
+      "panel_heading": 13.0,
+      "legend_title": 11.5,
+      "legend_item": 9.5,
+      "graticule": 8.5,
+      "scalebar": 9.0,
+      "notes": 9.5,
+      "county_label": 10.0
+    },
+    "large_presentation_pt": {
+      "title": 26.0,
+      "panel_heading": 20.0,
+      "legend_title": 18.0,
+      "legend_item": 16.0,
+      "graticule": 14.0,
+      "scalebar": 14.0,
+      "notes": 12.0,
+      "county_label": 14.0
+    }
+  },
+  "projection_rules": {
+    "china_equal_area": {
+      "name": "China Albers Equal Area Conic",
+      "proj4": "+proj=aea +lat_0=0 +lon_0=105 +lat_1=25 +lat_2=47 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs",
+      "note_zh": "坐标系：Albers 等面积圆锥投影（中央经线 105°E，标准纬线 25°N、47°N）",
+      "note_en": "Coordinate system: Albers Equal Area Conic (Central Meridian 105°E, Standard Parallels 25°N, 47°N)"
+    },
+    "asia_lcc": {
+      "name": "WGS 1984 / Asia Lambert Conformal Conic",
+      "wkid": 102012,
+      "note_zh": "坐标系：WGS 1984 / Asia Lambert Conformal Conic（WKID 102012）",
+      "note_en": "Coordinate system: WGS 1984 / Asia Lambert Conformal Conic (WKID 102012)"
+    }
+  },
+  "layout_families": {
+    "study_triple": {
+      "title_zh": "研究区三联图（区位 + 高程 + 土地利用）",
+      "title_en": "Triple-panel study-area map (Location / Elevation / Land cover)",
+      "when_to_use": "Study-area overview when both DEM elevation and categorical land cover are available.",
+      "panel_roles": ["locator", "south_sea", "elevation", "landcover"],
+      "shared_extent_panels": ["elevation", "landcover"]
+    },
+    "study_pair": {
+      "title_zh": "研究区双联引线图（区位 + 折线引线 + 主图）",
+      "title_en": "Paired study-area map with callout connector lines",
+      "when_to_use": "Study-area overview pairing a national/provincial locator on the left with a regional terrain or thematic panel on the right via connector lines.",
+      "panel_roles": ["locator", "south_sea", "main"],
+      "connector_lines": true
+    },
+    "study_inset": {
+      "title_zh": "单主图嵌套区位图（大研究区 + 角落区位小图）",
+      "title_en": "Single dominant map with corner locator inset",
+      "when_to_use": "Single-variable regional map (population, DEM, NDVI, nightlight) with locator placed in the least-occupied corner.",
+      "panel_roles": ["main", "locator"]
+    },
+    "small_multiples": {
+      "title_zh": "多期/多因子等大网格对比图（1×2 / 2×2 / 2×3 / 3×3）",
+      "title_en": "Equal-panel small multiples grid with shared legend and scale",
+      "when_to_use": "Two or more periods, scenarios, or driving factors sharing extent, scale, classification and one legend.",
+      "panel_roles": ["panel_1", "panel_2"]
+    }
+  },
+  "spatial_statistics_palettes": {
+    "gi_bin": {
+      "field_candidates": ["Gi_Bin", "GI_BIN", "gi_bin"],
+      "classes": [
+        [-3, "冷点 - 99% 置信度", "Cold Spot - 99% Confidence", [44, 123, 182]],
+        [-2, "冷点 - 95% 置信度", "Cold Spot - 95% Confidence", [116, 173, 209]],
+        [-1, "冷点 - 90% 置信度", "Cold Spot - 90% Confidence", [171, 217, 233]],
+        [0, "不显著", "Not Significant", [247, 247, 247]],
+        [1, "热点 - 90% 置信度", "Hot Spot - 90% Confidence", [253, 174, 97]],
+        [2, "热点 - 95% 置信度", "Hot Spot - 95% Confidence", [244, 109, 67]],
+        [3, "热点 - 99% 置信度", "Hot Spot - 99% Confidence", [215, 25, 28]]
+      ]
+    },
+    "lisa_cotype": {
+      "field_candidates": ["COType", "COTYPE", "cotype", "LISA_CL"],
+      "classes": [
+        ["HH", "高-高聚类 (HH)", "High-High Cluster (HH)", [215, 25, 28]],
+        ["HL", "高-低异常 (HL)", "High-Low Outlier (HL)", [253, 174, 97]],
+        ["LH", "低-高异常 (LH)", "Low-High Outlier (LH)", [171, 217, 233]],
+        ["LL", "低-低聚类 (LL)", "Low-Low Cluster (LL)", [44, 123, 182]],
+        ["NS", "不显著", "Not Significant", [242, 242, 242]]
+      ]
+    },
+    "signed_diverging": {
+      "description": "Zero-split diverging ramp for GWR coefficients, change detection, and anomaly fields.",
+      "cold_to_warm_rgb": [
+        [49, 54, 149],
+        [69, 117, 180],
+        [116, 173, 209],
+        [171, 217, 233],
+        [247, 247, 247],
+        [254, 224, 144],
+        [253, 174, 97],
+        [244, 109, 67],
+        [215, 48, 39],
+        [165, 0, 38]
+      ]
+    }
+  },
+  "hydrology_and_admin_symbols": {
+    "river_orders": {
+      "classes": [
+        {"order": 1, "label_zh": "一级干流", "label_en": "Primary River", "rgb": [24, 108, 182], "width_pt": 1.6},
+        {"order": 2, "label_zh": "二级支流", "label_en": "Secondary River", "rgb": [56, 142, 208], "width_pt": 1.1},
+        {"order": 3, "label_zh": "三级支流", "label_en": "Tertiary River", "rgb": [112, 178, 226], "width_pt": 0.7},
+        {"order": 4, "label_zh": "四级及以下水系", "label_en": "Minor Stream", "rgb": [168, 208, 238], "width_pt": 0.45}
+      ]
+    },
+    "admin_seats": {
+      "city_seat": {
+        "marker_style": "city_seat",
+        "fill_rgb": [185, 28, 28],
+        "outline_rgb": [30, 30, 30],
+        "size_pt": 7.5,
+        "label_zh": "地级市驻地",
+        "label_en": "Prefecture Seat"
+      },
+      "county_seat": {
+        "marker_style": "circle",
+        "fill_rgb": [35, 35, 35],
+        "outline_rgb": [255, 255, 255],
+        "size_pt": 4.5,
+        "label_zh": "县（区）驻地",
+        "label_en": "County Seat"
+      }
+    },
+    "ten_dash_line": {
+      "outline_rgb": [65, 65, 65],
+      "outline_width_pt": 1.1,
+      "dash_pattern": [6.0, 3.0],
+      "label_zh": "十段线",
+      "label_en": "Ten-dash Line"
+    },
+    "national_boundary": {
+      "outline_rgb": [35, 35, 35],
+      "outline_width_pt": 1.2,
+      "label_zh": "国界线",
+      "label_en": "National Boundary"
+    }
+  },
+  "operational_guardrails": [
+    "Clear automatic default basemaps once per newly created map before adding intentional basemaps.",
+    "Add the primary projected thematic layer first (or add online MapServer basemaps with position='bottom') so Web Mercator services never hijack the map's equal-area or conic CRS.",
+    "Use bilinear resampling for continuous rasters (DEM, population, NDVI, nightlight) and nearest-neighbor resampling for categorical land cover.",
+    "Never invoke CalculateStatistics on large rasters inside a live interactive bridge turn; rely on precomputed stats or fast NumPy/GDAL sampling.",
+    "In multi-panel figures, keep shared regional panels at identical extent and scale, suppress duplicate interior-gutter graticule labels via outer edge affinity, and provide one shared legend/scalebar/north arrow when panels share a variable.",
+    "When a map or locator covers national China, include national boundaries, ten-dash line and a bottom-right South China Sea inset.",
+    "Keep basemap layers (Hillshade, Ocean Base, Topographic) automatically filtered out of thematic legends.",
+    "Set CIMGridLine.Symbol = null on Tick and Label lines in Pro 3.x graticules so ticks_only mode never draws unwanted interior gridlines.",
+    "Run CreateMapPaneAsync, CreateLayoutPaneAsync and Project.SaveAsync on the WPF UI Dispatcher thread.",
+    "Derive class breaks dynamically from the active region's real data distribution; never reuse another region's elevation or density thresholds."
+  ]
+}

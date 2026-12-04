@@ -13,5 +13,17 @@ dependencies = ["numpy"]
 [project.optional-dependencies]
 dev = []
 
+[project.scripts]
+geocarto-mcp = "geocarto_pro.mcp_server:main"
+geocarto-setup = "geocarto_pro.setup_mcp:main"
+geocarto-hygiene = "geocarto_pro.repo_hygiene_check:main"
+
 [tool.setuptools]
+package-dir = {"" = "src"}
 include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+geocarto_pro = ["assets/*.json"]

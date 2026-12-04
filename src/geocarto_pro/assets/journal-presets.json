@@ -1,0 +1,2130 @@
+{
+  "version": "1.0.0",
+  "landcover_systems": {
+    "esa_worldcover": {
+      "name_zh": "ESA WorldCover 10m",
+      "name_en": "ESA WorldCover 10m",
+      "classes": [
+        {
+          "code": 10,
+          "zh": "乔木林地",
+          "en": "Tree cover",
+          "rgb": [
+            0,
+            100,
+            0
+          ]
+        },
+        {
+          "code": 20,
+          "zh": "灌木林地",
+          "en": "Shrubland",
+          "rgb": [
+            255,
+            187,
+            34
+          ]
+        },
+        {
+          "code": 30,
+          "zh": "草地",
+          "en": "Grassland",
+          "rgb": [
+            255,
+            255,
+            76
+          ]
+        },
+        {
+          "code": 40,
+          "zh": "耕地",
+          "en": "Cropland",
+          "rgb": [
+            240,
+            150,
+            255
+          ]
+        },
+        {
+          "code": 50,
+          "zh": "建设用地",
+          "en": "Built-up",
+          "rgb": [
+            250,
+            0,
+            0
+          ]
+        },
+        {
+          "code": 60,
+          "zh": "裸地与稀疏植被",
+          "en": "Bare / sparse vegetation",
+          "rgb": [
+            180,
+            180,
+            180
+          ]
+        },
+        {
+          "code": 70,
+          "zh": "永久冰雪",
+          "en": "Snow and ice",
+          "rgb": [
+            240,
+            240,
+            240
+          ]
+        },
+        {
+          "code": 80,
+          "zh": "永久水体",
+          "en": "Permanent water bodies",
+          "rgb": [
+            0,
+            100,
+            200
+          ]
+        },
+        {
+          "code": 90,
+          "zh": "草本湿地",
+          "en": "Herbaceous wetland",
+          "rgb": [
+            0,
+            150,
+            160
+          ]
+        },
+        {
+          "code": 95,
+          "zh": "红树林",
+          "en": "Mangroves",
+          "rgb": [
+            0,
+            207,
+            117
+          ]
+        },
+        {
+          "code": 100,
+          "zh": "苔藓与地衣",
+          "en": "Moss and lichen",
+          "rgb": [
+            250,
+            230,
+            160
+          ]
+        }
+      ]
+    },
+    "esri_lulc": {
+      "name_zh": "Esri 10m 年度土地利用",
+      "name_en": "Esri 10m Annual LULC",
+      "classes": [
+        {
+          "code": 1,
+          "zh": "水体",
+          "en": "Water",
+          "rgb": [
+            26,
+            91,
+            171
+          ]
+        },
+        {
+          "code": 2,
+          "zh": "树木",
+          "en": "Trees",
+          "rgb": [
+            53,
+            130,
+            33
+          ]
+        },
+        {
+          "code": 4,
+          "zh": "淹没植被",
+          "en": "Flooded vegetation",
+          "rgb": [
+            135,
+            209,
+            158
+          ]
+        },
+        {
+          "code": 5,
+          "zh": "农田",
+          "en": "Crops",
+          "rgb": [
+            255,
+            219,
+            92
+          ]
+        },
+        {
+          "code": 7,
+          "zh": "建成区",
+          "en": "Built area",
+          "rgb": [
+            237,
+            2,
+            42
+          ]
+        },
+        {
+          "code": 8,
+          "zh": "裸地",
+          "en": "Bare ground",
+          "rgb": [
+            237,
+            233,
+            228
+          ]
+        },
+        {
+          "code": 9,
+          "zh": "冰雪",
+          "en": "Snow/Ice",
+          "rgb": [
+            242,
+            250,
+            255
+          ]
+        },
+        {
+          "code": 10,
+          "zh": "云",
+          "en": "Clouds",
+          "rgb": [
+            200,
+            200,
+            200
+          ]
+        },
+        {
+          "code": 11,
+          "zh": "牧场草地",
+          "en": "Rangeland",
+          "rgb": [
+            198,
+            173,
+            141
+          ]
+        }
+      ]
+    },
+    "clcd": {
+      "name_zh": "武汉大学 CLCD 30m",
+      "name_en": "Wuhan University CLCD 30m",
+      "classes": [
+        {
+          "code": 1,
+          "zh": "耕地",
+          "en": "Cropland",
+          "rgb": [
+            253,
+            238,
+            193
+          ]
+        },
+        {
+          "code": 2,
+          "zh": "林地",
+          "en": "Forest",
+          "rgb": [
+            92,
+            137,
+            68
+          ]
+        },
+        {
+          "code": 3,
+          "zh": "灌木",
+          "en": "Shrub",
+          "rgb": [
+            50,
+            159,
+            46
+          ]
+        },
+        {
+          "code": 4,
+          "zh": "草地",
+          "en": "Grassland",
+          "rgb": [
+            169,
+            208,
+            121
+          ]
+        },
+        {
+          "code": 5,
+          "zh": "水体",
+          "en": "Water",
+          "rgb": [
+            28,
+            103,
+            178
+          ]
+        },
+        {
+          "code": 6,
+          "zh": "冰雪",
+          "en": "Snow/Ice",
+          "rgb": [
+            94,
+            121,
+            253
+          ]
+        },
+        {
+          "code": 7,
+          "zh": "裸地",
+          "en": "Barren",
+          "rgb": [
+            204,
+            186,
+            162
+          ]
+        },
+        {
+          "code": 8,
+          "zh": "不透水面",
+          "en": "Impervious",
+          "rgb": [
+            227,
+            66,
+            145
+          ]
+        },
+        {
+          "code": 9,
+          "zh": "湿地",
+          "en": "Wetland",
+          "rgb": [
+            55,
+            160,
+            153
+          ]
+        }
+      ]
+    },
+    "cnlucc": {
+      "name_zh": "中科院 CNLUCC 土地利用",
+      "name_en": "CAS CNLUCC Land Use",
+      "classes": [
+        {
+          "code": 1,
+          "zh": "耕地",
+          "en": "Cropland",
+          "rgb": [
+            255,
+            255,
+            0
+          ]
+        },
+        {
+          "code": 11,
+          "zh": "水田",
+          "en": "Paddy field",
+          "rgb": [
+            0,
+            255,
+            0
+          ],
+          "parent_code": 1
+        },
+        {
+          "code": 12,
+          "zh": "旱地",
+          "en": "Dryland",
+          "rgb": [
+            255,
+            255,
+            0
+          ],
+          "parent_code": 1
+        },
+        {
+          "code": 2,
+          "zh": "林地",
+          "en": "Forest",
+          "rgb": [
+            0,
+            128,
+            0
+          ]
+        },
+        {
+          "code": 21,
+          "zh": "有林地",
+          "en": "Forest land",
+          "rgb": [
+            0,
+            128,
+            0
+          ],
+          "parent_code": 2
+        },
+        {
+          "code": 22,
+          "zh": "灌木林地",
+          "en": "Shrubland",
+          "rgb": [
+            128,
+            128,
+            0
+          ],
+          "parent_code": 2
+        },
+        {
+          "code": 23,
+          "zh": "疏林地",
+          "en": "Sparse woodland",
+          "rgb": [
+            128,
+            255,
+            0
+          ],
+          "parent_code": 2
+        },
+        {
+          "code": 24,
+          "zh": "其他林地",
+          "en": "Other woodland",
+          "rgb": [
+            0,
+            64,
+            0
+          ],
+          "parent_code": 2
+        },
+        {
+          "code": 3,
+          "zh": "草地",
+          "en": "Grassland",
+          "rgb": [
+            0,
+            255,
+            0
+          ]
+        },
+        {
+          "code": 31,
+          "zh": "高覆盖度草地",
+          "en": "High-coverage grassland",
+          "rgb": [
+            0,
+            200,
+            0
+          ],
+          "parent_code": 3
+        },
+        {
+          "code": 32,
+          "zh": "中覆盖度草地",
+          "en": "Medium-coverage grassland",
+          "rgb": [
+            128,
+            255,
+            128
+          ],
+          "parent_code": 3
+        },
+        {
+          "code": 33,
+          "zh": "低覆盖度草地",
+          "en": "Low-coverage grassland",
+          "rgb": [
+            192,
+            255,
+            192
+          ],
+          "parent_code": 3
+        },
+        {
+          "code": 4,
+          "zh": "水域",
+          "en": "Water",
+          "rgb": [
+            0,
+            0,
+            255
+          ]
+        },
+        {
+          "code": 41,
+          "zh": "河渠",
+          "en": "Rivers and canals",
+          "rgb": [
+            0,
+            0,
+            255
+          ],
+          "parent_code": 4
+        },
+        {
+          "code": 42,
+          "zh": "湖泊",
+          "en": "Lakes",
+          "rgb": [
+            0,
+            128,
+            255
+          ],
+          "parent_code": 4
+        },
+        {
+          "code": 43,
+          "zh": "水库坑塘",
+          "en": "Reservoirs and ponds",
+          "rgb": [
+            0,
+            255,
+            255
+          ],
+          "parent_code": 4
+        },
+        {
+          "code": 44,
+          "zh": "永久性冰川雪地",
+          "en": "Permanent glaciers and snow",
+          "rgb": [
+            255,
+            255,
+            255
+          ],
+          "parent_code": 4
+        },
+        {
+          "code": 45,
+          "zh": "滩涂",
+          "en": "Tidal flats",
+          "rgb": [
+            128,
+            255,
+            255
+          ],
+          "parent_code": 4
+        },
+        {
+          "code": 46,
+          "zh": "滩地",
+          "en": "Bottomland",
+          "rgb": [
+            0,
+            200,
+            255
+          ],
+          "parent_code": 4
+        },
+        {
+          "code": 5,
+          "zh": "城乡、工矿、居民用地",
+          "en": "Built-up land",
+          "rgb": [
+            255,
+            0,
+            0
+          ]
+        },
+        {
+          "code": 51,
+          "zh": "城镇用地",
+          "en": "Urban land",
+          "rgb": [
+            255,
+            0,
+            0
+          ],
+          "parent_code": 5
+        },
+        {
+          "code": 52,
+          "zh": "农村居民点",
+          "en": "Rural residential land",
+          "rgb": [
+            255,
+            128,
+            0
+          ],
+          "parent_code": 5
+        },
+        {
+          "code": 53,
+          "zh": "其他建设用地",
+          "en": "Other built-up land",
+          "rgb": [
+            255,
+            0,
+            255
+          ],
+          "parent_code": 5
+        },
+        {
+          "code": 6,
+          "zh": "未利用土地",
+          "en": "Unused land",
+          "rgb": [
+            128,
+            128,
+            128
+          ]
+        },
+        {
+          "code": 61,
+          "zh": "沙地",
+          "en": "Sandy land",
+          "rgb": [
+            255,
+            255,
+            128
+          ],
+          "parent_code": 6
+        },
+        {
+          "code": 62,
+          "zh": "戈壁",
+          "en": "Gobi",
+          "rgb": [
+            255,
+            192,
+            0
+          ],
+          "parent_code": 6
+        },
+        {
+          "code": 63,
+          "zh": "盐碱地",
+          "en": "Saline-alkali land",
+          "rgb": [
+            255,
+            224,
+            128
+          ],
+          "parent_code": 6
+        },
+        {
+          "code": 64,
+          "zh": "沼泽地",
+          "en": "Swamp",
+          "rgb": [
+            0,
+            128,
+            128
+          ],
+          "parent_code": 6
+        },
+        {
+          "code": 65,
+          "zh": "裸土地",
+          "en": "Bare soil",
+          "rgb": [
+            192,
+            192,
+            192
+          ],
+          "parent_code": 6
+        },
+        {
+          "code": 66,
+          "zh": "裸岩石砾地",
+          "en": "Bare rock and gravel",
+          "rgb": [
+            128,
+            128,
+            128
+          ],
+          "parent_code": 6
+        },
+        {
+          "code": 67,
+          "zh": "其他未利用土地",
+          "en": "Other unused land",
+          "rgb": [
+            220,
+            220,
+            220
+          ],
+          "parent_code": 6
+        }
+      ]
+    }
+  },
+  "thematic_presets": {
+    "population_density": {
+      "id": "population_density",
+      "aliases": [
+        "人口密度",
+        "人口",
+        "人口分布",
+        "pop",
+        "population",
+        "population density",
+        "pop density",
+        "worldpop",
+        "人口密度数据",
+        "population density data"
+      ],
+      "category": "sequential",
+      "recommended_method": "log",
+      "default_classes": 7,
+      "palette_name": "ylorrd",
+      "unit_zh": "人/km²",
+      "unit_en": "persons/km²",
+      "legend_title_zh": "人口密度（人/km²）",
+      "legend_title_en": "Population density (persons/km²)",
+      "source_note_zh": "数据来源：WorldPop 2020 全球人口密度数据集（1 km）",
+      "source_note_en": "Data source: WorldPop 2020 global population density dataset (1 km)",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          255,
+          255,
+          204
+        ],
+        [
+          255,
+          230,
+          146
+        ],
+        [
+          254,
+          191,
+          90
+        ],
+        [
+          253,
+          141,
+          60
+        ],
+        [
+          244,
+          61,
+          37
+        ],
+        [
+          194,
+          9,
+          35
+        ],
+        [
+          128,
+          0,
+          38
+        ]
+      ]
+    },
+    "dem_elevation": {
+      "id": "dem_elevation",
+      "aliases": [
+        "高程",
+        "海拔",
+        "数字高程模型",
+        "dem",
+        "elevation",
+        "altitude",
+        "digital elevation model",
+        "地形高程",
+        "数字高程",
+        "elevation data",
+        "dem data"
+      ],
+      "category": "sequential",
+      "recommended_method": "jenks",
+      "default_classes": 9,
+      "palette_name": "terrain_dem",
+      "unit_zh": "m",
+      "unit_en": "m",
+      "legend_title_zh": "高程（m）",
+      "legend_title_en": "Elevation (m)",
+      "source_note_zh": "数据来源：Copernicus DEM GLO-30（30 m）",
+      "source_note_en": "Data source: Copernicus DEM GLO-30 (30 m)",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          0,
+          97,
+          71
+        ],
+        [
+          0,
+          128,
+          90
+        ],
+        [
+          0,
+          160,
+          100
+        ],
+        [
+          102,
+          192,
+          120
+        ],
+        [
+          196,
+          220,
+          140
+        ],
+        [
+          255,
+          235,
+          160
+        ],
+        [
+          235,
+          190,
+          120
+        ],
+        [
+          190,
+          140,
+          90
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    "slope": {
+      "id": "slope",
+      "aliases": [
+        "坡度",
+        "地形坡度",
+        "slope",
+        "slope degree",
+        "slope degrees",
+        "坡度数据",
+        "slope data"
+      ],
+      "category": "sequential",
+      "recommended_method": "jenks",
+      "default_classes": 7,
+      "palette_name": "greens",
+      "unit_zh": "°",
+      "unit_en": "degrees",
+      "legend_title_zh": "坡度（°）",
+      "legend_title_en": "Slope (degrees)",
+      "source_note_zh": "数据来源：由 DEM 地形数据计算生成",
+      "source_note_en": "Data source: Derived from DEM terrain data",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          247,
+          252,
+          245
+        ],
+        [
+          219,
+          241,
+          213
+        ],
+        [
+          174,
+          222,
+          167
+        ],
+        [
+          116,
+          196,
+          118
+        ],
+        [
+          55,
+          160,
+          85
+        ],
+        [
+          12,
+          119,
+          52
+        ],
+        [
+          0,
+          68,
+          27
+        ]
+      ]
+    },
+    "terrain_relief": {
+      "id": "terrain_relief",
+      "aliases": [
+        "地形起伏度",
+        "起伏度",
+        "地形起伏",
+        "relief",
+        "terrain relief",
+        "topographic relief",
+        "地形起伏度数据",
+        "relief data"
+      ],
+      "category": "sequential",
+      "recommended_method": "jenks",
+      "default_classes": 7,
+      "palette_name": "terrain_dem",
+      "unit_zh": "m",
+      "unit_en": "m",
+      "legend_title_zh": "地形起伏度（m）",
+      "legend_title_en": "Terrain relief (m)",
+      "source_note_zh": "数据来源：由 DEM 地形数据计算生成",
+      "source_note_en": "Data source: Derived from DEM terrain data",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          0,
+          97,
+          71
+        ],
+        [
+          0,
+          139,
+          93
+        ],
+        [
+          68,
+          181,
+          113
+        ],
+        [
+          196,
+          220,
+          140
+        ],
+        [
+          248,
+          220,
+          147
+        ],
+        [
+          205,
+          157,
+          100
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    "ndvi": {
+      "id": "ndvi",
+      "aliases": [
+        "归一化植被指数",
+        "植被指数",
+        "植被覆盖度",
+        "ndvi",
+        "normalized difference vegetation index",
+        "vegetation index",
+        "ndvi指数",
+        "vegetation index data"
+      ],
+      "category": "sequential",
+      "recommended_method": "jenks",
+      "default_classes": 7,
+      "palette_name": "greens",
+      "unit_zh": "无量纲",
+      "unit_en": "dimensionless",
+      "legend_title_zh": "归一化植被指数（NDVI）",
+      "legend_title_en": "Normalized Difference Vegetation Index (NDVI)",
+      "source_note_zh": "数据来源：MODIS/Sentinel-2 植被指数产品",
+      "source_note_en": "Data source: MODIS/Sentinel-2 vegetation index product",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          247,
+          252,
+          245
+        ],
+        [
+          219,
+          241,
+          213
+        ],
+        [
+          174,
+          222,
+          167
+        ],
+        [
+          116,
+          196,
+          118
+        ],
+        [
+          55,
+          160,
+          85
+        ],
+        [
+          12,
+          119,
+          52
+        ],
+        [
+          0,
+          68,
+          27
+        ]
+      ]
+    },
+    "nighttime_light": {
+      "id": "nighttime_light",
+      "aliases": [
+        "夜间灯光",
+        "夜光",
+        "灯光",
+        "ntl",
+        "nighttime light",
+        "night light",
+        "nightlights",
+        "dmsp",
+        "viirs",
+        "夜间灯光数据",
+        "nighttime lights",
+        "nighttime light data",
+        "viirs dnb"
+      ],
+      "category": "sequential",
+      "recommended_method": "log",
+      "default_classes": 7,
+      "palette_name": "magma",
+      "unit_zh": "nW·cm⁻²·sr⁻¹",
+      "unit_en": "nW·cm⁻²·sr⁻¹",
+      "legend_title_zh": "夜间灯光强度",
+      "legend_title_en": "Nighttime light intensity",
+      "source_note_zh": "数据来源：NPP-VIIRS 夜间灯光遥感数据",
+      "source_note_en": "Data source: NPP-VIIRS nighttime lights",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          0,
+          0,
+          4
+        ],
+        [
+          45,
+          17,
+          86
+        ],
+        [
+          112,
+          31,
+          127
+        ],
+        [
+          181,
+          54,
+          122
+        ],
+        [
+          236,
+          106,
+          99
+        ],
+        [
+          253,
+          174,
+          122
+        ],
+        [
+          252,
+          253,
+          191
+        ]
+      ]
+    },
+    "temperature": {
+      "id": "temperature",
+      "aliases": [
+        "年均气温",
+        "气温",
+        "温度",
+        "temperature",
+        "mean annual temperature",
+        "temp",
+        "air temperature",
+        "气温数据",
+        "temperature data"
+      ],
+      "category": "sequential",
+      "recommended_method": "jenks",
+      "default_classes": 7,
+      "palette_name": "rdylbu",
+      "unit_zh": "°C",
+      "unit_en": "°C",
+      "legend_title_zh": "年均气温（°C）",
+      "legend_title_en": "Mean annual temperature (°C)",
+      "source_note_zh": "数据来源：中国气象数据网/ERA5 再分析数据",
+      "source_note_en": "Data source: CMA / ERA5 reanalysis",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          49,
+          54,
+          149
+        ],
+        [
+          85,
+          136,
+          190
+        ],
+        [
+          153,
+          202,
+          225
+        ],
+        [
+          255,
+          255,
+          191
+        ],
+        [
+          254,
+          207,
+          128
+        ],
+        [
+          247,
+          131,
+          77
+        ],
+        [
+          215,
+          48,
+          39
+        ]
+      ]
+    },
+    "precipitation": {
+      "id": "precipitation",
+      "aliases": [
+        "年降水量",
+        "降水",
+        "降水量",
+        "precipitation",
+        "annual precipitation",
+        "rainfall",
+        "precip",
+        "降水数据",
+        "precipitation data"
+      ],
+      "category": "sequential",
+      "recommended_method": "jenks",
+      "default_classes": 7,
+      "palette_name": "ylgnbu",
+      "unit_zh": "mm",
+      "unit_en": "mm",
+      "legend_title_zh": "年降水量（mm）",
+      "legend_title_en": "Annual precipitation (mm)",
+      "source_note_zh": "数据来源：中国气象数据网/CHIRPS 降水数据",
+      "source_note_en": "Data source: CMA / CHIRPS precipitation",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          255,
+          255,
+          217
+        ],
+        [
+          224,
+          243,
+          178
+        ],
+        [
+          151,
+          214,
+          185
+        ],
+        [
+          65,
+          182,
+          196
+        ],
+        [
+          31,
+          128,
+          184
+        ],
+        [
+          36,
+          66,
+          155
+        ],
+        [
+          8,
+          29,
+          88
+        ]
+      ]
+    },
+    "gdp_density": {
+      "id": "gdp_density",
+      "aliases": [
+        "gdp密度",
+        "gdp",
+        "经济密度",
+        "gdp density",
+        "gross domestic product",
+        "gdp密度数据",
+        "gdp density data"
+      ],
+      "category": "sequential",
+      "recommended_method": "log",
+      "default_classes": 7,
+      "palette_name": "ylorrd",
+      "unit_zh": "万元/km²",
+      "unit_en": "10⁴ CNY/km²",
+      "legend_title_zh": "GDP 密度（万元/km²）",
+      "legend_title_en": "GDP density (10⁴ CNY/km²)",
+      "source_note_zh": "数据来源：格网化 GDP 数据集",
+      "source_note_en": "Data source: Gridded GDP dataset",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          255,
+          255,
+          204
+        ],
+        [
+          255,
+          230,
+          146
+        ],
+        [
+          254,
+          191,
+          90
+        ],
+        [
+          253,
+          141,
+          60
+        ],
+        [
+          244,
+          61,
+          37
+        ],
+        [
+          194,
+          9,
+          35
+        ],
+        [
+          128,
+          0,
+          38
+        ]
+      ]
+    },
+    "gwr_coefficient": {
+      "id": "gwr_coefficient",
+      "aliases": [
+        "gwr回归系数",
+        "回归系数",
+        "gwr系数",
+        "gwr coefficient",
+        "regression coefficient",
+        "coefficient",
+        "gwr",
+        "gwr回归系数数据",
+        "regression coefficients"
+      ],
+      "category": "diverging",
+      "recommended_method": "jenks",
+      "default_classes": 7,
+      "palette_name": "rdbu",
+      "unit_zh": "无量纲",
+      "unit_en": "dimensionless",
+      "legend_title_zh": "GWR 回归系数",
+      "legend_title_en": "GWR coefficient",
+      "source_note_zh": "数据来源：GWR 模型局部回归系数",
+      "source_note_en": "Data source: Local coefficients from a GWR model",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          5,
+          48,
+          97
+        ],
+        [
+          44,
+          117,
+          180
+        ],
+        [
+          120,
+          180,
+          213
+        ],
+        [
+          247,
+          247,
+          247
+        ],
+        [
+          250,
+          201,
+          176
+        ],
+        [
+          224,
+          119,
+          95
+        ],
+        [
+          178,
+          24,
+          43
+        ]
+      ]
+    },
+    "hotspot_gi": {
+      "id": "hotspot_gi",
+      "aliases": [
+        "冷热点",
+        "冷热点分析",
+        "热点分析",
+        "getis-ord gi*",
+        "gi_bin",
+        "hotspot",
+        "getis ord",
+        "冷热点分析结果"
+      ],
+      "category": "categorical",
+      "recommended_method": "categorical",
+      "default_classes": 7,
+      "palette_name": "hotspot_gi",
+      "unit_zh": "类",
+      "unit_en": "class",
+      "legend_title_zh": "冷热点类型",
+      "legend_title_en": "Hot and cold spot class",
+      "source_note_zh": "数据来源：Getis-Ord Gi* 冷热点分析结果",
+      "source_note_en": "Data source: Getis-Ord Gi* hot/cold spot analysis",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          69,
+          117,
+          181
+        ],
+        [
+          132,
+          158,
+          186
+        ],
+        [
+          192,
+          204,
+          190
+        ],
+        [
+          255,
+          255,
+          224
+        ],
+        [
+          250,
+          185,
+          132
+        ],
+        [
+          237,
+          117,
+          81
+        ],
+        [
+          214,
+          47,
+          39
+        ]
+      ]
+    },
+    "lisa_cluster": {
+      "id": "lisa_cluster",
+      "aliases": [
+        "lisa聚类",
+        "lisa",
+        "局部空间自相关",
+        "空间自相关",
+        "local moran",
+        "lisa cluster",
+        "cluster",
+        "聚类",
+        "lisa聚类结果",
+        "local indicators of spatial association"
+      ],
+      "category": "categorical",
+      "recommended_method": "categorical",
+      "default_classes": 5,
+      "palette_name": "lisa_cluster",
+      "unit_zh": "类",
+      "unit_en": "class",
+      "legend_title_zh": "LISA 聚类类型",
+      "legend_title_en": "LISA cluster type",
+      "source_note_zh": "数据来源：局部 Moran's I 聚类分析结果",
+      "source_note_en": "Data source: Local Moran's I cluster analysis",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          214,
+          96,
+          77
+        ],
+        [
+          244,
+          165,
+          130
+        ],
+        [
+          238,
+          238,
+          238
+        ],
+        [
+          146,
+          197,
+          222
+        ],
+        [
+          67,
+          147,
+          195
+        ],
+        [
+          180,
+          180,
+          180
+        ],
+        [
+          120,
+          120,
+          120
+        ]
+      ]
+    }
+  },
+  "palettes": {
+    "ylorrd": {
+      "name_zh": "黄-橙-红",
+      "name_en": "Yellow-Orange-Red",
+      "category": "sequential",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          255,
+          255,
+          204
+        ],
+        [
+          255,
+          237,
+          160
+        ],
+        [
+          254,
+          217,
+          118
+        ],
+        [
+          254,
+          178,
+          76
+        ],
+        [
+          253,
+          141,
+          60
+        ],
+        [
+          252,
+          78,
+          42
+        ],
+        [
+          227,
+          26,
+          28
+        ],
+        [
+          177,
+          0,
+          38
+        ],
+        [
+          128,
+          0,
+          38
+        ]
+      ]
+    },
+    "ylgnbu": {
+      "name_zh": "黄-绿-蓝",
+      "name_en": "Yellow-Green-Blue",
+      "category": "sequential",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          255,
+          255,
+          217
+        ],
+        [
+          237,
+          248,
+          177
+        ],
+        [
+          199,
+          233,
+          180
+        ],
+        [
+          127,
+          205,
+          187
+        ],
+        [
+          65,
+          182,
+          196
+        ],
+        [
+          29,
+          145,
+          192
+        ],
+        [
+          34,
+          94,
+          168
+        ],
+        [
+          37,
+          52,
+          148
+        ],
+        [
+          8,
+          29,
+          88
+        ]
+      ]
+    },
+    "viridis": {
+      "name_zh": "绿-紫渐变",
+      "name_en": "Viridis",
+      "category": "sequential",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          68,
+          1,
+          84
+        ],
+        [
+          72,
+          40,
+          120
+        ],
+        [
+          62,
+          73,
+          137
+        ],
+        [
+          49,
+          104,
+          142
+        ],
+        [
+          38,
+          130,
+          142
+        ],
+        [
+          31,
+          158,
+          137
+        ],
+        [
+          53,
+          183,
+          121
+        ],
+        [
+          110,
+          206,
+          88
+        ],
+        [
+          181,
+          222,
+          43
+        ]
+      ]
+    },
+    "magma": {
+      "name_zh": "岩浆色",
+      "name_en": "Magma",
+      "category": "sequential",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          0,
+          0,
+          4
+        ],
+        [
+          28,
+          16,
+          68
+        ],
+        [
+          79,
+          18,
+          123
+        ],
+        [
+          129,
+          37,
+          129
+        ],
+        [
+          181,
+          54,
+          122
+        ],
+        [
+          229,
+          92,
+          100
+        ],
+        [
+          251,
+          135,
+          97
+        ],
+        [
+          254,
+          194,
+          135
+        ],
+        [
+          252,
+          253,
+          191
+        ]
+      ]
+    },
+    "greens": {
+      "name_zh": "绿色",
+      "name_en": "Greens",
+      "category": "sequential",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          247,
+          252,
+          245
+        ],
+        [
+          229,
+          245,
+          224
+        ],
+        [
+          199,
+          233,
+          192
+        ],
+        [
+          161,
+          217,
+          155
+        ],
+        [
+          116,
+          196,
+          118
+        ],
+        [
+          65,
+          171,
+          93
+        ],
+        [
+          35,
+          139,
+          69
+        ],
+        [
+          0,
+          109,
+          44
+        ],
+        [
+          0,
+          68,
+          27
+        ]
+      ]
+    },
+    "blues": {
+      "name_zh": "蓝色",
+      "name_en": "Blues",
+      "category": "sequential",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          247,
+          251,
+          255
+        ],
+        [
+          222,
+          235,
+          247
+        ],
+        [
+          198,
+          219,
+          239
+        ],
+        [
+          158,
+          202,
+          225
+        ],
+        [
+          107,
+          174,
+          214
+        ],
+        [
+          66,
+          146,
+          198
+        ],
+        [
+          33,
+          113,
+          181
+        ],
+        [
+          8,
+          81,
+          156
+        ],
+        [
+          8,
+          48,
+          107
+        ]
+      ]
+    },
+    "terrain_dem": {
+      "name_zh": "地形高程",
+      "name_en": "Terrain DEM",
+      "category": "sequential",
+      "colorblind_safe": false,
+      "colors_rgb": [
+        [
+          0,
+          97,
+          71
+        ],
+        [
+          0,
+          128,
+          90
+        ],
+        [
+          0,
+          160,
+          100
+        ],
+        [
+          102,
+          192,
+          120
+        ],
+        [
+          196,
+          220,
+          140
+        ],
+        [
+          255,
+          235,
+          160
+        ],
+        [
+          235,
+          190,
+          120
+        ],
+        [
+          190,
+          140,
+          90
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    "rdbu": {
+      "name_zh": "红-蓝发散",
+      "name_en": "Red-Blue",
+      "category": "diverging",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          5,
+          48,
+          97
+        ],
+        [
+          33,
+          102,
+          172
+        ],
+        [
+          67,
+          147,
+          195
+        ],
+        [
+          146,
+          197,
+          222
+        ],
+        [
+          247,
+          247,
+          247
+        ],
+        [
+          253,
+          219,
+          199
+        ],
+        [
+          244,
+          165,
+          130
+        ],
+        [
+          214,
+          96,
+          77
+        ],
+        [
+          178,
+          24,
+          43
+        ]
+      ]
+    },
+    "rdylbu": {
+      "name_zh": "红-黄-蓝发散",
+      "name_en": "Red-Yellow-Blue",
+      "category": "diverging",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          49,
+          54,
+          149
+        ],
+        [
+          69,
+          117,
+          180
+        ],
+        [
+          116,
+          173,
+          209
+        ],
+        [
+          171,
+          217,
+          233
+        ],
+        [
+          255,
+          255,
+          191
+        ],
+        [
+          254,
+          224,
+          144
+        ],
+        [
+          253,
+          174,
+          97
+        ],
+        [
+          244,
+          109,
+          67
+        ],
+        [
+          215,
+          48,
+          39
+        ]
+      ]
+    },
+    "brbg": {
+      "name_zh": "棕-蓝绿发散",
+      "name_en": "Brown-BlueGreen",
+      "category": "diverging",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          84,
+          48,
+          5
+        ],
+        [
+          140,
+          81,
+          10
+        ],
+        [
+          191,
+          129,
+          45
+        ],
+        [
+          223,
+          194,
+          125
+        ],
+        [
+          245,
+          245,
+          245
+        ],
+        [
+          199,
+          234,
+          229
+        ],
+        [
+          128,
+          205,
+          193
+        ],
+        [
+          53,
+          151,
+          143
+        ],
+        [
+          0,
+          60,
+          48
+        ]
+      ]
+    },
+    "prgn": {
+      "name_zh": "紫-绿发散",
+      "name_en": "Purple-Green",
+      "category": "diverging",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          64,
+          0,
+          75
+        ],
+        [
+          118,
+          42,
+          131
+        ],
+        [
+          153,
+          112,
+          171
+        ],
+        [
+          194,
+          165,
+          207
+        ],
+        [
+          247,
+          247,
+          247
+        ],
+        [
+          199,
+          233,
+          192
+        ],
+        [
+          127,
+          191,
+          123
+        ],
+        [
+          0,
+          149,
+          70
+        ],
+        [
+          0,
+          68,
+          27
+        ]
+      ]
+    },
+    "set2_qual": {
+      "name_zh": "Set2 定性色",
+      "name_en": "Set2 Qualitative",
+      "category": "categorical",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          102,
+          194,
+          165
+        ],
+        [
+          252,
+          141,
+          98
+        ],
+        [
+          141,
+          160,
+          203
+        ],
+        [
+          231,
+          138,
+          195
+        ],
+        [
+          166,
+          216,
+          84
+        ],
+        [
+          255,
+          217,
+          47
+        ],
+        [
+          229,
+          196,
+          148
+        ],
+        [
+          179,
+          179,
+          179
+        ]
+      ]
+    },
+    "hotspot_gi": {
+      "name_zh": "冷热点 Gi*",
+      "name_en": "Getis-Ord Gi*",
+      "category": "diverging",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          69,
+          117,
+          181
+        ],
+        [
+          132,
+          158,
+          186
+        ],
+        [
+          192,
+          204,
+          190
+        ],
+        [
+          255,
+          255,
+          224
+        ],
+        [
+          250,
+          185,
+          132
+        ],
+        [
+          237,
+          117,
+          81
+        ],
+        [
+          214,
+          47,
+          39
+        ]
+      ]
+    },
+    "lisa_cluster": {
+      "name_zh": "LISA 聚类",
+      "name_en": "LISA cluster",
+      "category": "categorical",
+      "colorblind_safe": true,
+      "colors_rgb": [
+        [
+          214,
+          96,
+          77
+        ],
+        [
+          244,
+          165,
+          130
+        ],
+        [
+          238,
+          238,
+          238
+        ],
+        [
+          146,
+          197,
+          222
+        ],
+        [
+          67,
+          147,
+          195
+        ],
+        [
+          180,
+          180,
+          180
+        ],
+        [
+          120,
+          120,
+          120
+        ]
+      ]
+    }
+  }
+}

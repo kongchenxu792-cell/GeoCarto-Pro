@@ -81,7 +81,9 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 
 ## 国内无梯子开箱指南（China Zero-VPN Ready）
 
-GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混合数据路由 + 离线底图兜底**，全程**无需梯子**即可顺畅出图：
+GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混合数据路由 + 离线底图兜底**，全程**无需梯子**即可顺畅出图。
+
+**零数据也能起步**：无需预先下载几十 GB 的全国底图包。已有本地数据时直接走 L0/L1；没有本地数据时，云数据引擎会按需从开放 STAC/COG 源拉取公开 DEM、土地覆盖等数据并写入本地热缓存，仍可在免梯子网络下直接进入制图流程。行政区划边界可由本地数据目录或开放数据接口提供（T17 合并后支持按中文名 / 6 位代码直接拉取）。
 
 1. **L0 本地热缓存 → L1 本地数据目录（100% 离线，零梯子）**：
    - 插件包本身仅 ~70 KB，不捆绑 GB 级数据；只需把本机已有的分省 DEM（如中科院 RESDC / 地理空间数据云 / 国家地球系统科学数据中心）、CLCD/CNLUCC 土地利用、WorldPop 与行政区划放到任意文件夹，配置环境变量 `GEOCARTO_DATA_ROOT=<你的数据目录>`，引擎自动扫描并按研究区裁剪重投影。
@@ -96,14 +98,26 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 
 1. **安装 ArcGIS Pro 插件**：
    - **ArcGIS Pro 3.7**：直接前往 [Releases v0.3.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.3.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
-   - **ArcGIS Pro 3.3 – 3.6**：克隆仓库后运行自动探测构建脚本（见下方 [ArcGIS Pro Add-In](#arcgis-pro-add-in)）。
+   - **ArcGIS Pro 3.3 – 3.5（及 3.6 过渡版本）**：克隆仓库后运行自动探测构建脚本（见下方 [ArcGIS Pro Add-In](#arcgis-pro-add-in)）。发布验收矩阵重点覆盖 3.3–3.5 与 3.7；3.6 请以构建脚本探测出的 .NET 运行时为准。
 2. **Python 环境说明（重要：切勿修改 Pro 默认只读环境）**：
    - **使用 ArcGIS Pro 内置 Python（推荐）**：`arcgispro-py3` 已预装 `numpy`、`osgeo.gdal`、`requests`，**无需执行 `pip install`**，直接跑单测即可：
      ```powershell
      & "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" -m unittest discover -s tests
      ```
    - **仅在无 Pro 的独立 Python / 虚拟环境运行纯离线算法时**：才需先 `python -m pip install numpy`。
-3. **跨机器 / 任意 Agent 接入完整手册**：请参阅 [`AGENT_SKILL.md`](AGENT_SKILL.md)。
+3. **标准 Python 包与 CLI（独立虚拟环境）**：
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install --upgrade pip setuptools wheel
+   python -m pip install -e .
+   geocarto-mcp --help
+   geocarto-setup --help
+   geocarto-hygiene
+   ```
+   三个入口分别对应 MCP stdio 服务、MCP 配置生成器和仓库合规巡检。`pip install -e .` 只安装运行依赖 `numpy`；GDAL/arcpy 仍由 ArcGIS Pro 环境提供，不会通过 pip 拉取。
+   > **重要**：不要在 ArcGIS Pro 默认只读的 `arcgispro-py3` 环境里执行 `pip install`。需要完整 GDAL/Pro 数据能力时，继续用 Pro 内置 Python 直接运行 `python scripts/mcp_server.py`；独立 venv 适合纯离线算法、CI 和 CLI 工具。`geocarto-setup` 生成配置时会自动优先指向 Pro Python 与仓库内的 `scripts/mcp_server.py`；没有源码仓库时，则使用当前 CLI 所在解释器执行 `python -m geocarto_pro.mcp_server`。
+4. **跨机器 / 任意 Agent 接入完整手册**：请参阅 [`AGENT_SKILL.md`](AGENT_SKILL.md)。
 
 ---
 
@@ -111,7 +125,7 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 
 **最简单方式（免手改路径）**：直接双击仓库根目录的 **`setup_mcp.cmd`**（或运行 `python scripts/setup_mcp.py --clipboard`），脚本会自动从注册表识别你电脑上（C/D/E 盘）的 ArcGIS Pro Python 路径与 `mcp_server.py` 路径，并直接复制完整 JSON 到剪贴板！
 
-> **安全建议**：如果在多人共用或不可信脚本环境下运行，建议使用 `python scripts/setup_mcp.py --generate-token --clipboard` 一键生成随机 `GEOCARTO_BRIDGE_TOKEN` 并开启鉴权。
+> **安全建议**：如果在多人共用或不可信脚本环境下运行，建议使用 `geocarto-setup --generate-token --clipboard`（源码模式也可用 `python scripts/setup_mcp.py --generate-token --clipboard`）一键生成随机 `GEOCARTO_BRIDGE_TOKEN` 并开启鉴权。生成后把同一个 Token 设置为 ArcGIS Pro 进程的 `GEOCARTO_BRIDGE_TOKEN`，重启 Pro 与 MCP 客户端；不要把带 Token 的 JSON 提交到仓库或贴进日志。
 
 手动配置示例（Claude Code / Cursor / Codex / Antigravity / Trae / Windsurf / Cherry Studio 通用，接入全部 **15 个 MCP 工具**）：
 
@@ -131,14 +145,51 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 
 ---
 
+## Add-In 安装与三档安全级别排障
+
+双击 `GeoCartoBridge.esriAddinX` 后，如果在 ArcGIS Pro 顶部看不到「加载项」标签页，通常不是插件损坏，而是加载项安全策略或 Pro 未重启。按以下顺序检查：
+
+1. **关闭 ArcGIS Pro**，再双击 `.esriAddinX` 完成当前用户安装。
+2. 打开 ArcGIS Pro，进入 **工程 → 加载项管理器 → 选项**。这里有三个安全级别，必须选择能加载未签名插件的档位：
+   - **仅加载 Esri 提供的加载项（最安全）**：会阻止本项目自编译的未签名插件。
+   - **需要加载项由受信任的发布者进行数字签名**：未签名插件同样不会加载。
+   - **不受限制地加载所有加载项（最不安全）**：自编译或未签名发布包需要此档才能加载。
+3. 选择 **不受限制地加载所有加载项**，确定后 **完全退出并重启 ArcGIS Pro**，再检查顶部「加载项」选项卡。
+4. 仍不显示时，依次确认：
+   - 安装的 `.esriAddinX` 与当前 Pro 大版本匹配（见下方构建矩阵）；
+   - 「加载项管理器 → 已安装」中是否存在 `GeoCartoBridge`；
+   - 安装包是否被解压/杀毒软件拦截；
+   - 机器管理员是否通过组策略锁定了加载项安全选项（此时普通用户无法改档，需要联系管理员）。
+5. 生产或共享机器不建议长期放开未签名加载项：应使用受信任代码签名证书签名后再分发，或只安装组织已批准的构建产物。
+
+参考：[Manage add-ins](https://pro.arcgis.com/en/pro-app/latest/get-started/manage-add-ins.htm)、[Digitally signed add-ins and configurations](https://pro.arcgis.com/en/pro-app/latest/sdk/api-reference/conceptdocs/docs/ProGuide-Digitally-signed-add-ins-and-configurations.html)。
+
+---
+
 ## ArcGIS Pro Add-In
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File geocarto_addin/build_addin.ps1
 ```
 
-- 自动读取 Windows 注册表中的 ArcGIS Pro 安装目录与 `.NET` 运行时（Pro 3.3–3.5 → `net8.0-windows`；Pro 3.7 → `net10.0-windows`），以 **0 Warning / 0 Error** 编译并打包 `geocarto_addin/dist/GeoCartoBridge.esriAddinX`。
+构建脚本会读取 Windows 注册表中的 ArcGIS Pro 安装目录与 `bin\ArcGISPro.runtimeconfig.json`，自动切换目标框架并改写 `Config.daml` 的 `desktopVersion`：
+
+| ArcGIS Pro 版本 | .NET 运行时 | 目标框架 | 构建与发布要点 |
+|---|---|---|---|
+| **3.3 – 3.5** | .NET 8 | `net8.0-windows` | 使用对应 Pro 3.3–3.5 SDK；在目标 Pro 上编译并验证健康检查、Add-In 标签页与 300 DPI 出图 |
+| **3.7** | .NET 10 | `net10.0-windows` | 使用 Pro 3.7 SDK；确认 `Config.daml` 的 `desktopVersion` 为 `3.7`，并重跑完整 300 DPI 实机验收 |
+
+**发布前检查清单**：
+
+1. 在目标 Pro 版本上运行 `geocarto_addin/build_addin.ps1`，保持 **0 Warning / 0 Error**；
+2. 核对 `Config.daml` 的 `desktopVersion` 与 `BridgeContract.AddInVersion`；
+3. 在干净 Pro 环境双击安装 `.esriAddinX`，确认「加载项」选项卡出现；
+4. 启动 Pro 后访问 `GET /health` 与 `GET /status`，确认桥接在线；
+5. 跑一次 300 DPI PNG/PDF 导出与 QA 检查；
+6. 计算安装包 SHA-256，随 Release 一同发布并记录对应 Pro/.NET 版本。
+
 - 插件仅监听本机回环地址（`127.0.0.1`），支持通过环境变量 `GEOCARTO_BRIDGE_PORT` 自定义端口与 `GEOCARTO_BRIDGE_TOKEN` 开启常量时间 `X-Bridge-Token` 鉴权。
+- 安全建议：共享机器使用 `geocarto-setup --generate-token --clipboard` 生成随机 Token，并为 ArcGIS Pro 与 MCP 客户端设置同一个 `GEOCARTO_BRIDGE_TOKEN`。
 
 ---
 
@@ -156,6 +207,13 @@ This writes `exp1_classification.csv`, `exp2_layout.csv`, `exp3_storage.csv` and
 ## Tests & Repository Hygiene
 
 ```powershell
+# 源码模式（无需安装，兼容旧 scripts/ 入口）
+python -m compileall -q src scripts tests
 python -m unittest discover -s tests
 python scripts/repo_hygiene_check.py
+
+# 标准安装后也可用 CLI
+geocarto-hygiene
 ```
+
+测试覆盖打包/版本一致性、资产双布局解析、旧 `scripts/*.py` 三种导入方式、CLI 入口和全量制图算法。CI 在 Python 3.10 / 3.11 上执行同样的可编辑安装、入口冒烟、全量离线单测与仓库合规巡检。
