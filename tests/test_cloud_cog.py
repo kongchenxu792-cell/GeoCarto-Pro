@@ -1174,7 +1174,8 @@ class ClipRealGdalTests(unittest.TestCase):
 
     def test_no_forbidden_dependencies_in_new_files(self):
         pattern = re.compile(r'^\s*(import|from)\s+(rasterio|pystac_client|shapely|pyproj)\b', re.M)
-        for name in ('scripts/cloud_data_engine.py', 'scripts/smoke_cloud_cog.py', 'tests/test_cloud_cog.py'):
+        for name in ('src/geocarto_pro/cloud_data_engine.py',
+                     'src/geocarto_pro/smoke_cloud_cog.py', 'tests/test_cloud_cog.py'):
             text = (ROOT / name).read_text(encoding='utf-8')
             self.assertIsNone(pattern.search(text), name)
             self.assertNotRegex(text, r'\b(rasterio|pystac_client|shapely|pyproj)[ \t]*\.[ \t]*\w', name)

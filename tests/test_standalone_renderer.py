@@ -384,7 +384,7 @@ class FakeCloudEngine:
 class StaticAuditTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = (ROOT / 'scripts' / 'standalone_renderer.py').read_text(encoding='utf-8')
+        cls.source = (ROOT / 'src' / 'geocarto_pro' / 'standalone_renderer.py').read_text(encoding='utf-8')
         cls.tree = ast.parse(cls.source)
 
     def test_never_imports_a_module_of_the_previous_plug_in(self):
@@ -452,7 +452,8 @@ class ImportModeTests(unittest.TestCase):
                 'm._module("map_qa_checker").__name__)' % (str(ROOT), request))
         code, stdout, stderr = run_python(code, self.tmp)
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(stdout.split(), ['100.0', 'scripts.layout_optimizer', 'scripts.map_qa_checker'])
+        self.assertEqual(stdout.split(), [
+            '100.0', 'geocarto_pro.layout_optimizer', 'geocarto_pro.map_qa_checker'])
 
     def test_direct_import_from_the_scripts_folder(self):
         request = dem_request(title='t', topic=None, values=[1, 2, 3, 4, 5, 6, 7, 8])
@@ -463,7 +464,7 @@ class ImportModeTests(unittest.TestCase):
                     str(ROOT / 'scripts'), request))
         code, stdout, stderr = run_python(code, self.tmp)
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(stdout.split(), ['100.0', 'classify_engine'])
+        self.assertEqual(stdout.split(), ['100.0', 'geocarto_pro.classify_engine'])
 
 
 # ==============================================================================================

@@ -645,7 +645,7 @@ class OptimizeLayoutTests(unittest.TestCase):
 
     def test_no_forbidden_dependencies(self):
         pattern = re.compile(r'^\s*(?:import|from)\s+(shapely|scipy|matplotlib|arcpy|rasterio|pyproj)\b', re.M)
-        for name in ('scripts/layout_optimizer.py', 'tests/test_layout_optimizer.py'):
+        for name in ('src/geocarto_pro/layout_optimizer.py', 'tests/test_layout_optimizer.py'):
             self.assertIsNone(pattern.search((ROOT / name).read_text(encoding='utf-8')), name)
 
 

@@ -310,7 +310,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertEqual(sorted(posts), POST_PATHS)
         self.assertEqual(len(posts | gets), 13)
         # Both C# and Python now expose all thirteen endpoints identically.
-        python = (ROOT / 'scripts' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
         python_paths = set(re.findall(r"'(/[a-z_/]+)'", python[python.index('def _route'):python.index('# --- endpoint state')]))
         self.assertEqual(python_paths, posts | gets)
         server = read('HttpBridgeServer.cs')
@@ -325,7 +325,7 @@ class AddinSourceContractTests(unittest.TestCase):
     def test_error_codes_match_the_python_mock(self):
         contract = read('BridgeContract.cs')
         codes = set(re.findall(r'public const string \w+ = "([A-Z_]+)";', contract))
-        python = (ROOT / 'scripts' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
         mock_codes = set(re.findall(r"_MockError\(\d+, '([A-Z_]+)'", python)) | {'AUTH_FAILED'}
         self.assertTrue(mock_codes <= codes, mock_codes - codes)
         for code in ('NO_OPEN_PROJECT', 'MAP_NOT_FOUND', 'LAYOUT_NOT_FOUND', 'UNSUPPORTED_ACTION'):
