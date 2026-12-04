@@ -53,12 +53,13 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 
 ---
 
-## 2. The 15 Built-in MCP Tools
+## 2. The Built-in MCP Tools (16 in v0.4.0)
 
 | Tool | Purpose |
 |---|---|
 | `pro_bridge_status` | Verify ArcGIS Pro is open, inspect maps/layouts/telemetry |
 | `discover_local_data` | Scan `GEOCARTO_DATA_ROOT` (offline local DEM/CLCD/WorldPop/admin) & `GEOCARTO_COG_CATALOG` (domestic OSS/COS COG) for VPN-free workflows |
+| `fetch_admin_boundary` | Resolve Chinese province/city/county study-area boundaries without a VPN: explicit `local_path` -> deterministic local cache -> Aliyun DataV GeoAtlas; export GeoJSON/Shapefile/GeoPackage in WGS84, CGCS2000, China Albers or Asia LCC |
 | `analyze_water_context` | Detect coastal ocean / large inland lakes from WGS84 bbox and recommend basemap stack (supports `offline_hillshade_path` for air-gapped machines) |
 | `classify_values` | Skew-aware adaptive breaks (`log_ladder_capped`, `jenks`, `zero_centered`, `nice`) |
 | `get_thematic_preset` | Academic topic presets (DEM, population, NDVI, nightlight, LST, precipitation, etc.) |
@@ -129,3 +130,59 @@ GeoCarto-Pro routes raster data across three tiers automatically (no VPN require
    basemaps cannot be reached, generate a crisp local hillshade in 1 second via
    `cloud_data_engine.build_local_hillshade(dem_tif, out_tif)` (pure GDAL, no 3D Analyst license)
    and pass `offline_hillshade_path=out_tif` to `water_context.analyze_water_context(...)`.
+
+---
+
+## 6. Study-Area Boundary Onboarding (`fetch_admin_boundary`)
+
+Never stall a cartography request because the user has no study-area boundary. When a user asks for
+a map but supplies no data, open with this sentence (verbatim, in Chinese):
+
+> “如果您手头已有本地研究区边界或专题数据（如带审图号的标准底图、本地 DEM/栅格），直接告诉我路径即可；如果没有现成数据也完全没关系，我可以直接免梯子为您自动拉取开放行政区划边界和开放地理数据立即开始制图。”
+
+### 6.1 Decision flow
+
+1. **The user already has a boundary file** -> pass it as `local_path` and continue. Accepted:
+   `.geojson`, `.json`, `.shp`, `.gpkg`. `local_path` always wins over the local cache and the
+   network, and no directory is ever scanned.
+2. **The user has no data or asks you to fetch it** -> call `fetch_admin_boundary` with a Chinese
+   name (province / city / district) or a 6-digit adcode, then continue the layout. Never ask the
+   user to install GDAL, download a boundary package, or run `pip install`: the Aliyun DataV
+   GeoAtlas path works from mainland China without a VPN.
+3. **Do not substitute an online basemap for a missing study-area layer.** Fetch the boundary
+   first, then add the basemap with `position: "bottom"` so Web Mercator never hijacks the CRS.
+
+### 6.2 Arguments and typical calls
+
+| Argument | Meaning |
+|---|---|
+| `query` | Chinese name (`"甘肃省"`, `"杭州"`, `"杭州市西湖区"`) or a 6-digit adcode (`"620100"`) |
+| `include_sub_districts` | `true` fetches `<adcode>_full.json` and returns child `sub_districts` |
+| `output_format` | `geojson` (default, works without GDAL), `shapefile`, `gpkg` |
+| `target_crs` | `EPSG:4326`, `CGCS2000`, `Albers`, `LCC`, an EPSG code or a PROJ4 string |
+| `output_path` | Optional destination file or directory |
+| `local_path` | Explicit user boundary file; bypasses cache and network |
+| `cache_dir` | Optional override of `~/.geocarto_pro/cache/admin_boundaries` |
+
+```json
+{"query": "甘肃省", "include_sub_districts": true, "target_crs": "Albers"}
+{"query": "杭州市", "local_path": "<USER_BOUNDARY>.geojson"}
+{"query": "330106", "output_format": "gpkg", "target_crs": "CGCS2000", "output_path": "<OUTPUT_DIR>"}
+```
+
+### 6.3 Return contract for the next step
+
+- `status`: `local_explicit`, `cache_hit` or `remote_fetched` — tell the user which path was used
+  (especially when their own file was honoured).
+- `geojson_path`: always WGS84, hand it to `analyze_water_context`, `run_map_qa` or the live bridge.
+- `output_path`: the file actually written in the requested format and CRS.
+- `bbox_wgs84`: feed it to `analyze_water_context` and `optimize_layout`.
+- `sub_districts`: use the names/adcodes for district labels, symbol classes or a locator inset.
+
+### 6.4 Publication guardrail
+
+Open boundaries are analysis/preview grade. When the user mentions journal submission, always
+remind them that the final camera-ready map must be redrawn on a standard map with a valid
+审图号 (map approval number), keep the South China Sea ten-dash line inset where required, and
+verify the boundary against the official 自然资源部标准地图服务 — `fetch_admin_boundary` does not
+replace that review.
