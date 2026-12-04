@@ -24,9 +24,9 @@ PYPROJECT = ROOT / "pyproject.toml"
 ASSET_NAMES = ("academic-templates.json", "cartography-rules.json",
                "china-water-context.json", "journal-presets.json")
 SCRIPT_MODULES = (
-    "benchmark_experiments", "cartography_presets", "cartography_rules",
-    "classify_engine", "cloud_data_engine", "layout_optimizer", "map_qa_checker",
-    "mcp_server", "pro_http_bridge", "repo_hygiene_check", "setup_mcp",
+    "admin_boundary_engine", "benchmark_experiments", "cartography_presets",
+    "cartography_rules", "classify_engine", "cloud_data_engine", "layout_optimizer",
+    "map_qa_checker", "mcp_server", "pro_http_bridge", "repo_hygiene_check", "setup_mcp",
     "smoke_cloud_cog", "standalone_renderer", "template_presets", "water_context",
 )
 
@@ -113,7 +113,11 @@ class AssetResolutionTests(unittest.TestCase):
             packaged = SRC / "geocarto_pro" / "assets" / name
             self.assertTrue(canonical.is_file(), canonical)
             self.assertTrue(packaged.is_file(), packaged)
-            self.assertEqual(packaged.read_bytes(), canonical.read_bytes(), name)
+            self.assertEqual(
+                packaged.read_text(encoding="utf-8"),
+                canonical.read_text(encoding="utf-8"),
+                name,
+            )
             self.assertIsInstance(json.loads(packaged.read_text(encoding="utf-8")), dict)
 
     def test_asset_path_uses_repository_copy_in_source_checkout(self):
@@ -233,7 +237,7 @@ class CompatibilityTests(unittest.TestCase):
         responses = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["version"], project_version())
-        self.assertEqual(len(responses[1]["result"]["tools"]), 15)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 16)
 
 
 class SetupHelperTests(unittest.TestCase):

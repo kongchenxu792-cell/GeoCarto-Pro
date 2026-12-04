@@ -4,7 +4,7 @@
 [![CI](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![ArcGIS Pro](https://img.shields.io/badge/ArcGIS%20Pro-3.3%20--%203.7-0079C1.svg)](#arcgis-pro-add-in)
-[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-15-10B981.svg)](#mcp-configuration)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-16-10B981.svg)](#mcp-configuration)
 [![HTTP Endpoints](https://img.shields.io/badge/HTTP%20Bridge-13%20Endpoints-6366F1.svg)](#arcgis-pro-add-in)
 [![China Ready](https://img.shields.io/badge/China%20Network-Zero%20VPN%20Ready-red.svg)](#国内无梯子开箱指南china-zero-vpn-ready)
 
@@ -18,7 +18,7 @@
 | 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.3.0** |
 |---|---|---|
 | **活 UI 原生编辑性** | 后台无头导出死图，微调一个标注就要重跑脚本 | **实时驱动打开的 ArcGIS Pro 活 UI**，图框、经纬网、图例、比例尺、指北针与 CIM 符号全部原生可鼠标精修 |
-| **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **15 个标准 MCP 工具** + **13 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)，双击 `setup_mcp.cmd` 10 秒接入，支持跨机 SSH 隧道与 `X-Bridge-Token` 鉴权 |
+| **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **16 个标准 MCP 工具** + **13 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)，双击 `setup_mcp.cmd` 10 秒接入，支持跨机 SSH 隧道与 `X-Bridge-Token` 鉴权 |
 | **智能海陆与水体识别** | 沿海城市一侧大面积纯白死区，或全靠手动找底图 | 仅 **128 KB** 离线拓扑索引毫秒级识别沿海/海湾/大湖/内陆场景，自动路由 `World Ocean Base` + `World Hillshade (Multiply)` 并用 `position="bottom"` 置底锁死 Albers / LCC 投影 |
 | **学术出版级算法栈** | 默认等距/生硬断点、小数字尾数脏乱、图例压盖数据 | **T01 偏态自适应分级**（对数封顶 `< 5` / `> 20 000`、Jenks、跨零双极）+ **T05 防碰撞自动排版** + **12 条审图与期刊 QA 质检** |
 | **全模板与空间统计** | 仅支持单一视图与简单分级 | 原生支持 **研究区三联图（含南海十段线）**、**双联引线图**、**多期/多因子小倍图（外缘经纬网防重叠）** 以及 **7 类 CIM 符号**（含 `Gi_Bin` 冷热点、LISA `COType`、GWR 回归、分级水系、双圈驻地） |
@@ -65,7 +65,7 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 +-------------------------------------------------------------------+
 | 6. Clients: MCP AI Agents / CLI / Scripts / Thesis Notebooks      |
 +-------------------------------------------------------------------+
-| 5. Interfaces: 15-Tool MCP JSON-RPC + 13-Endpoint Localhost HTTP  |
+| 5. Interfaces: 16-Tool MCP JSON-RPC + 13-Endpoint Localhost HTTP  |
 +-------------------------------------------------------------------+
 | 4. Cartography: T01 Breaks, T04 QA, T05 Layout, T15 Water, T16 MP |
 +-------------------------------------------------------------------+
@@ -83,7 +83,7 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 
 GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混合数据路由 + 离线底图兜底**，全程**无需梯子**即可顺畅出图。
 
-**零数据也能起步**：无需预先下载几十 GB 的全国底图包。已有本地数据时直接走 L0/L1；没有本地数据时，云数据引擎会按需从开放 STAC/COG 源拉取公开 DEM、土地覆盖等数据并写入本地热缓存，仍可在免梯子网络下直接进入制图流程。行政区划边界可由本地数据目录或开放数据接口提供（T17 合并后支持按中文名 / 6 位代码直接拉取）。
+**零数据也能起步**：无需预先下载几十 GB 的全国底图包。已有本地边界或专题数据时直接传入路径使用；没有本地数据时，内置 `fetch_admin_boundary` 工具可直接免梯子从阿里云 DataV GeoAtlas 按中文名或 6 位行政区划代码拉取省/市/县边界并写入本地缓存（支持 GeoJSON / Shapefile / GeoPackage 与 WGS84 / CGCS2000 / 中国 Albers / Asia LCC 投影），配合开放地形与底图即可立即开始制图。
 
 1. **L0 本地热缓存 → L1 本地数据目录（100% 离线，零梯子）**：
    - 插件包本身仅 ~70 KB，不捆绑 GB 级数据；只需把本机已有的分省 DEM（如中科院 RESDC / 地理空间数据云 / 国家地球系统科学数据中心）、CLCD/CNLUCC 土地利用、WorldPop 与行政区划放到任意文件夹，配置环境变量 `GEOCARTO_DATA_ROOT=<你的数据目录>`，引擎自动扫描并按研究区裁剪重投影。
@@ -127,7 +127,7 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 
 > **安全建议**：如果在多人共用或不可信脚本环境下运行，建议使用 `geocarto-setup --generate-token --clipboard`（源码模式也可用 `python scripts/setup_mcp.py --generate-token --clipboard`）一键生成随机 `GEOCARTO_BRIDGE_TOKEN` 并开启鉴权。生成后把同一个 Token 设置为 ArcGIS Pro 进程的 `GEOCARTO_BRIDGE_TOKEN`，重启 Pro 与 MCP 客户端；不要把带 Token 的 JSON 提交到仓库或贴进日志。
 
-手动配置示例（Claude Code / Cursor / Codex / Antigravity / Trae / Windsurf / Cherry Studio 通用，接入全部 **15 个 MCP 工具**）：
+手动配置示例（Claude Code / Cursor / Codex / Antigravity / Trae / Windsurf / Cherry Studio 通用，接入全部 **16 个 MCP 工具**）：
 
 ```json
 {

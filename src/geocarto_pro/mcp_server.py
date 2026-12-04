@@ -429,6 +429,13 @@ class GeoCartoMCPServer:
             }, []),
             self._tool_discover_local_data,
         )
+        ab_schema = _import_sibling('admin_boundary_engine').FETCH_ADMIN_BOUNDARY_TOOL_SCHEMA
+        self.register_tool(
+            ab_schema['name'],
+            ab_schema['description'],
+            ab_schema['inputSchema'],
+            self._tool_fetch_admin_boundary,
+        )
 
     # --- tool implementations ----------------------------------------------------------------
     @staticmethod
@@ -621,6 +628,19 @@ class GeoCartoMCPServer:
             'custom_cog_catalog': cloud.load_custom_cog_catalog(catalog_src) if catalog_src else {},
         }
         return _json_safe(result)
+
+    @staticmethod
+    def _tool_fetch_admin_boundary(arguments):
+        ab = _import_sibling('admin_boundary_engine')
+        return _json_safe(ab.fetch_admin_boundary(
+            arguments['query'],
+            include_sub_districts=bool(arguments.get('include_sub_districts', False)),
+            output_format=arguments.get('output_format', 'geojson'),
+            target_crs=arguments.get('target_crs', 'EPSG:4326'),
+            output_path=arguments.get('output_path'),
+            local_path=arguments.get('local_path'),
+            cache_dir=arguments.get('cache_dir'),
+        ))
 
     # --- tool invocation ---------------------------------------------------------------------
     def list_tools(self):

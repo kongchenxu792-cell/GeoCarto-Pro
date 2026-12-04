@@ -703,15 +703,15 @@ class MCPProtocolTests(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(rpc(self.server, 'ping')['result'], {})
 
-    def test_tools_list_contains_fifteen_tools(self):
+    def test_tools_list_contains_sixteen_tools(self):
         tools = rpc(self.server, 'tools/list')['result']['tools']
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 16)
         self.assertEqual([tool['name'] for tool in tools], [
             'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
             'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
             'optimize_layout', 'render_academic_map', 'list_academic_templates',
             'analyze_water_context', 'plan_multipanel_layout', 'get_spatial_stats_symbology',
-            'discover_local_data',
+            'discover_local_data', 'fetch_admin_boundary',
         ])
 
     def test_tools_list_schemas(self):
@@ -1021,9 +1021,33 @@ class MCPToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
-        self.assertEqual(len(lines[1]['result']['tools']), 15)
+        self.assertEqual(len(lines[1]['result']['tools']), 16)
         payload = json.loads(lines[2]['result']['content'][0]['text'])
         self.assertEqual(payload['scene_type'], 'coastal_ocean')
+
+    def test_fetch_admin_boundary_tool_explicit_local(self):
+        local_geojson = Path(self.tempdir.name) / 'gansu.geojson'
+        local_geojson.write_text(json.dumps({
+            'type': 'FeatureCollection',
+            'features': [{
+                'type': 'Feature',
+                'properties': {'adcode': 620000, 'name': '甘肃省', 'level': 'province'},
+                'geometry': {
+                    'type': 'Polygon',
+                    'coordinates': [[[92.3, 32.6], [108.7, 32.6], [108.7, 42.8], [92.3, 42.8], [92.3, 32.6]]],
+                },
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        payload = tool_payload(self, tool_call(self.server, 'fetch_admin_boundary', {
+            'query': '甘肃省',
+            'local_path': str(local_geojson),
+            'cache_dir': str(Path(self.tempdir.name) / 'admin_cache'),
+        }))
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['status'], 'local_explicit')
+        self.assertEqual(payload['adcode'], 620000)
+        self.assertEqual(payload['name'], '甘肃省')
+        self.assertEqual(payload['bbox_wgs84'], [92.3, 32.6, 108.7, 42.8])
 
     def test_discover_local_data_tool(self):
         root = Path(self.tempdir.name) / 'china_pack'

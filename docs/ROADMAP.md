@@ -4,27 +4,23 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## T17｜免梯子开放行政区划与研究区边界引擎（分派：`code-buddy`）
+## T17｜免梯子开放行政区划与研究区边界引擎（分派：`code-buddy` · **已验收合入 `main`**）
 
-- **目标**：彻底消除制图流程对外部本地底图包的依赖，让任意用户开箱即用即可获取中国省/市/县三级标准研究区边界。
-- **工作分支**：`feat/cb-admin-boundary`
-- **允许修改范围**：`scripts/admin_boundary_engine.py`（新建）、`scripts/cloud_data_engine.py`、`scripts/mcp_server.py`、`tests/test_admin_boundary.py`（新建）、`AGENT_SKILL.md`
-- **核心交付**：
-  1. 对接国内直连免梯子的开放地理接口（阿里云 DataV GeoAtlas）与用户本地 `GEOCARTO_DATA_ROOT` 优先级回退；
-  2. 支持按中文名称（如 `"杭州市"`、`"甘肃省"`）或 6 位行政区划代码拉取边界并缓存为本地 GeoJSON，利用 `osgeo.ogr/osr` 自动转为 Shapefile/GeoPackage 并投影至研究区适用的 Albers / CGCS2000 坐标系；
-  3. 注册第 16 个 MCP 工具 `fetch_admin_boundary`，支持离线 mock 单测全绿。
+- **目标**：彻底消除制图流程对外部本地底图包的依赖，让任意用户零数据开箱即用即可获取中国省/市/县三级标准研究区边界。
+- **核心交付（已完成）**：
+  1. 零扫盘 O(1) 三级链路：显式用户本地文件（`local_path`）→ 确定性本地缓存（`~/.geocarto_pro/cache/admin_boundaries`）→ 国内直连免梯子阿里云 DataV GeoAtlas；
+  2. 支持按中文名称（如 `"杭州市"`、`"甘肃省"`）或 6 位行政区划代码拉取边界，利用延迟导入的 `osgeo.ogr/osr` 自动转为 Shapefile/GeoPackage 并投影至 CGCS2000 / 中国 Albers / Asia LCC；
+  3. 已注册为第 16 个 MCP 工具 `fetch_admin_boundary`，全离线单测全绿。
 
 ---
 
-## T18｜标准 Python 包结构重构与 Pro 3.3–3.5 兼容性加固（分派：`dsh`）
+## T18｜标准 Python 包结构重构与 Pro 3.3–3.5 兼容性加固（分派：`dsh` · **已验收合入 `main`**）
 
 - **目标**：补齐成熟开源项目的工程基建，支持 `pip install -e .` 标准安装与更低上手门槛。
-- **工作分支**：`feat/dsh-packaging-and-ci`
-- **允许修改范围**：`pyproject.toml`、`src/geocarto_pro/*`（新建）、`scripts/`（保留兼容转发层）、`.github/workflows/ci.yml`、`tests/`、`README.md`
-- **核心交付**：
-  1. 搭建标准 `src/geocarto_pro/` 包结构并暴露 CLI 入口（`geocarto-mcp`、`geocarto-setup`、`geocarto-hygiene`），同时保留 `scripts/*.py` 100% 向后兼容；
-  2. 完善 GitHub Actions CI（Python 3.10 / 3.11 矩阵 + `pip install -e .` 冒烟 + `repo_hygiene_check.py`）；
-  3. 在文档与 `setup_mcp.py` 中强化默认 Token 安全引导，并梳理 ArcGIS Pro 3.3–3.5（`net8.0-windows`）与 3.7（`net10.0-windows`）双目标构建发布清单。
+- **核心交付（已完成）**：
+  1. 搭建标准 `src/geocarto_pro/` 包结构并暴露 3 个 CLI 入口（`geocarto-mcp`、`geocarto-setup`、`geocarto-hygiene`），保留 `scripts/*.py` 100% 向后兼容转发层与 `assets/*.json` 双布局一致性守护；
+  2. 完善 GitHub Actions CI（Python 3.10 / 3.11 矩阵 + `pip install --no-build-isolation -e .` + CLI 冒烟 + 全量离线单测 + `repo_hygiene_check.py`）；
+  3. 在 `setup_mcp.py` 强化 `generate_bridge_token()` 安全引导，在 `README.md` 补齐中文 Pro Add-In 三档安全级别排障指引与 Pro 3.3–3.5 / 3.7 构建发布清单。
 
 ---
 
