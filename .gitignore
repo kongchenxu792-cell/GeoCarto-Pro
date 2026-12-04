@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# .NET / ArcGIS Pro Add-In
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.suo
+*.esriAddinX
+
+# Local artifacts and evidence
+artifacts/
+evidence/
+LOCAL_CONTEXT.md
+*.log
+*.tmp

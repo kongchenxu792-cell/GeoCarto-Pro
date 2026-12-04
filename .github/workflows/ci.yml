@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-python:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal runtime dependency
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Syntax check all Python scripts
+        run: python -m compileall -q scripts tests
+
+      - name: Run offline unit test suite
+        run: |
+          python -m unittest -v \
+            tests.test_classify_engine \
+            tests.test_presets_and_qa \
+            tests.test_layout_optimizer \
+            tests.test_template_presets \
+            tests.test_water_context \
+            tests.test_cartography_rules \
+            tests.test_mcp_bridge \
+            tests.test_standalone_renderer \
+            tests.test_benchmarks \
+            tests.test_repo_hygiene
+
+      - name: Run repository hygiene check
+        run: python scripts/repo_hygiene_check.py

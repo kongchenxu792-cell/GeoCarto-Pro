@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geocarto-pro"
+version = "0.3.0"
+description = "Open-source AI Agent x ArcGIS Pro academic cartography engine and live UI bridge"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+dev = []
+
+[tool.setuptools]
+include-package-data = true

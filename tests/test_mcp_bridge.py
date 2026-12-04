@@ -1,0 +1,1178 @@
+"""Offline tests for the localhost Pro HTTP bridge and the MCP JSON-RPC server (T06)."""
+
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+from mcp_server import (  # noqa: E402
+    GeoCartoMCPServer, MCP_PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION,
+)
+from pro_http_bridge import (  # noqa: E402
+    BRIDGE_API_VERSION, DEFAULT_HOST, DEFAULT_PORT, BridgeAuthError, BridgeCommandError,
+    BridgeNotRunningError, BridgeTimeoutError, MockProBridgeServer, NoOpenProjectError,
+    ProBridgeError, ProHttpBridgeClient,
+)
+
+
+def free_port():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+    finally:
+        sock.close()
+
+
+def rpc(server, method, params=None, request_id=1):
+    message = {'jsonrpc': '2.0', 'id': request_id, 'method': method}
+    if params is not None:
+        message['params'] = params
+    return server.handle_json(json.dumps(message, ensure_ascii=False))
+
+
+def tool_call(server, name, arguments=None, request_id='tool'):
+    params = {'name': name}
+    if arguments is not None:
+        params['arguments'] = arguments
+    return rpc(server, 'tools/call', params, request_id)
+
+
+def tool_payload(testcase, response):
+    result = response['result']
+    testcase.assertFalse(result['isError'], result)
+    return json.loads(result['content'][0]['text'])
+
+
+def tool_error(testcase, response):
+    result = response['result']
+    testcase.assertTrue(result['isError'], result)
+    return result['content'][0]['text']
+
+
+class BridgeClientValidationTests(unittest.TestCase):
+    def test_rejects_lan_host(self):
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(host='192.168.1.1')
+
+    def test_rejects_public_host(self):
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(host='example.com')
+
+    def test_rejects_fake_loopback_and_wildcard(self):
+        for host in ('127.0.0.2', '0.0.0.0', '::', 'localhost.example.com'):
+            with self.assertRaises(ValueError):
+                ProHttpBridgeClient(host=host)
+
+    def test_rejects_non_loopback_base_url(self):
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(base_url='http://192.168.1.1:18765')
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(base_url='https://example.com/pro')
+
+    def test_accepts_all_loopback_hosts(self):
+        for host in ('127.0.0.1', 'localhost', '::1'):
+            client = ProHttpBridgeClient(host=host, port=12345)
+            self.assertEqual(client.host, host)
+            self.assertEqual(client.port, 12345)
+
+    def test_url_can_be_passed_as_host_or_base_url(self):
+        client = ProHttpBridgeClient(host='http://127.0.0.1:12345')
+        self.assertEqual(client.base_url, 'http://127.0.0.1:12345')
+        client = ProHttpBridgeClient(base_url='http://localhost:12345/api/')
+        self.assertEqual(client.base_url, 'http://localhost:12345/api')
+
+    def test_rejects_credentials_query_and_fragment(self):
+        for url in ('http://user:pass@127.0.0.1:12345',
+                    'http://127.0.0.1:12345?x=1',
+                    'http://127.0.0.1:12345/#frag'):
+            with self.assertRaises(ValueError):
+                ProHttpBridgeClient(base_url=url)
+
+    def test_rejects_invalid_port_timeout_token_and_opener(self):
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(port=0)
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(port=70000)
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(port='18765')
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(timeout=0)
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(token=123)
+        with self.assertRaises(ValueError):
+            ProHttpBridgeClient(opener='not callable')
+
+    def test_url_alias(self):
+        client = ProHttpBridgeClient(url='http://127.0.0.1:12345')
+        self.assertEqual(client.base_url, 'http://127.0.0.1:12345')
+
+    def test_defaults_and_constants(self):
+        client = ProHttpBridgeClient()
+        self.assertEqual(client.base_url, 'http://127.0.0.1:18765')
+        self.assertEqual(DEFAULT_HOST, '127.0.0.1')
+        self.assertEqual(DEFAULT_PORT, 18765)
+        self.assertEqual(BRIDGE_API_VERSION, '1.0')
+        self.assertEqual(client.agent_name, 'GeoCarto-Pro Python')
+        self.assertIsNone(client.agent_version)
+
+    def test_agent_name_environment_and_validation(self):
+        with mock.patch.dict(os.environ, {'GEOCARTO_AGENT_NAME': '环境 Agent',
+                                          'GEOCARTO_AGENT_VERSION': '9.9'}, clear=False):
+            client = ProHttpBridgeClient()
+        self.assertEqual(client.agent_name, '环境 Agent')
+        self.assertEqual(client.agent_version, '9.9')
+        client = ProHttpBridgeClient(agent_name='  Antigravity  ', agent_version=' 1.0 ')
+        self.assertEqual(client.agent_name, 'Antigravity')
+        self.assertEqual(client.agent_version, '1.0')
+        for kwargs in ({'agent_name': ''}, {'agent_name': 1}, {'agent_version': 3},
+                       {'agent_version': '   '}):
+            with self.assertRaises(ValueError):
+                ProHttpBridgeClient(**kwargs)
+
+    def test_method_argument_validation(self):
+        client = ProHttpBridgeClient()
+        with self.assertRaises(ValueError):
+            client.create_map('')
+        with self.assertRaises(ValueError):
+            client.add_layer('', 'x')
+        with self.assertRaises(ValueError):
+            client.create_layout('L', width_mm=0)
+        with self.assertRaises(ValueError):
+            client.export_layout('L', 'x', dpi=0)
+        with self.assertRaises(ValueError):
+            client.run_arcpy_step('', {})
+
+
+class BridgeMockEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.mock = MockProBridgeServer().start()
+        self.client = ProHttpBridgeClient(base_url=self.mock.base_url, timeout=2.0)
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+
+    def tearDown(self):
+        self.mock.stop()
+
+    def test_health(self):
+        data = self.client.health()
+        self.assertEqual(data['status'], 'ok')
+        self.assertEqual(data['api_version'], BRIDGE_API_VERSION)
+        self.assertEqual(data['pro_version'], '3.4.0')
+
+    def test_status_initial(self):
+        data = self.client.status()
+        self.assertTrue(data['project_open'])
+        self.assertEqual(data['maps'], [])
+        self.assertEqual(data['layouts'], [])
+
+    def test_ensure_project_when_already_open(self):
+        data = self.client.ensure_project()
+        self.assertTrue(data['project_open'])
+        self.assertFalse(data['opened'])
+        self.assertFalse(data['created'])
+
+    def test_create_map_and_status(self):
+        data = self.client.create_map('Main')
+        self.assertEqual(data['map'], 'Main')
+        self.assertTrue(data['created'])
+        self.assertEqual(self.client.status()['maps'], ['Main'])
+
+    def test_add_layer_and_map_contents(self):
+        self.client.create_map('Main')
+        data = self.client.add_layer('Main', r'C:\data\dem.tif', layer_name='DEM', visible=False)
+        self.assertEqual(data['layer'], 'DEM')
+        self.assertFalse(data['visible'])
+        self.assertEqual(data['layers'][0]['data_path'], r'C:\data\dem.tif')
+
+    def test_style_layer_classify_unique_and_outline(self):
+        self.client.create_map('M')
+        self.client.add_layer('M', 'C:/data/dem.tif', layer_name='DEM')
+        classified = self.client.style_layer(
+            'M', 'DEM', 'raster_classify', breaks=[0, 10, 20],
+            labels=['low', 'high'], colors=[[0, 0, 0], [255, 255, 255]],
+            resampling='bilinear')
+        self.assertEqual(classified, {'map': 'M', 'layer': 'DEM',
+                                      'style_kind': 'raster_classify', 'classes': 2,
+                                      'styled': True})
+        self.assertEqual(self.mock.layer_styles[('M', 'DEM')]['breaks'], [0.0, 10.0, 20.0])
+        unique = self.client.style_layer(
+            'M', 'DEM', 'raster_unique',
+            unique_values=[[1, 'Water', [0, 0, 255]], [2, 'Land', [0, 128, 0]]],
+            resampling='nearest')
+        self.assertEqual(unique['classes'], 2)
+        outline = self.client.style_layer(
+            'M', 'DEM', 'polygon_outline', outline_rgb=[10, 20, 30], outline_width_pt=2.5)
+        self.assertEqual(outline['classes'], 1)
+
+    def test_style_layer_invalid_arguments_and_missing_targets(self):
+        self.client.create_map('M')
+        self.client.add_layer('M', 'C:/data/dem.tif', layer_name='DEM')
+        with self.assertRaises(ValueError):
+            self.client.style_layer('M', 'DEM', 'bogus')
+        with self.assertRaises(ValueError):
+            self.client.style_layer('M', 'DEM', 'raster_classify',
+                                    breaks=[0, 10], colors=[])
+        with self.assertRaises(ValueError):
+            self.client.style_layer('M', 'DEM', 'raster_unique', unique_values=[])
+        with self.assertRaises(ValueError):
+            self.client.style_layer('M', 'DEM', 'polygon_outline', transparency=101)
+        with self.assertRaises(ValueError):
+            self.client.style_layer('M', 'DEM', 'raster_classify',
+                                    breaks=[0, 10, 20], labels=['', '10-20'],
+                                    colors=[[10, 20, 30], [40, 50, 60]])
+        with self.assertRaises(ValueError):
+            self.client.style_layer('M', 'DEM', 'raster_unique',
+                                    unique_values=[[10, '   ', [0, 128, 0]]])
+        with self.assertRaises(ValueError):
+            self.client.assemble_academic_layout('L', 'M', 'Title', data_extent=[100, 100, 50, 50])
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.style_layer('Missing', 'DEM', 'polygon_outline')
+        self.assertEqual(context.exception.code, 'MAP_NOT_FOUND')
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.style_layer('M', 'Missing', 'polygon_outline')
+        self.assertEqual(context.exception.code, 'LAYER_NOT_FOUND')
+
+    def test_assemble_academic_layout(self):
+        self.client.create_map('M')
+        self.client.create_layout('L')
+        data = self.client.assemble_academic_layout(
+            'L', 'M', 'Academic title', english=False, legend_title='Legend',
+            source_note='Source', crs_note='CRS', frame_rect=[25.8, 22.8, 368.4, 242.4],
+            data_extent=[0, 0, 100, 100], placements={'legend': {'rect': [1, 2, 3, 4]}},
+            locator_map_name=None, double_neatline=True, graticule=True, open_view=False)
+        self.assertTrue(data['assembled'])
+        self.assertEqual(data['map_frame'], 'M Map Frame')
+        self.assertIn('Double Neatline', data['elements_created'])
+        self.assertIn('Graticule', data['elements_created'])
+        saved = self.mock.academic_layouts['L']['request']
+        self.assertEqual(saved['title'], 'Academic title')
+        self.assertEqual(saved['frame_rect'], [25.8, 22.8, 368.4, 242.4])
+        self.assertFalse(saved['open_view'])
+
+    def test_assemble_academic_layout_missing_layout_and_map(self):
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.assemble_academic_layout('Missing', 'M', 'T')
+        self.assertEqual(context.exception.code, 'LAYOUT_NOT_FOUND')
+        self.client.create_layout('L')
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.assemble_academic_layout('L', 'Missing', 'T')
+        self.assertEqual(context.exception.code, 'MAP_NOT_FOUND')
+        self.client.create_map('M')
+        with self.assertRaises(ValueError):
+            self.client.assemble_academic_layout('L', 'M', '')
+
+    def test_style_and_assemble_require_open_project(self):
+        with MockProBridgeServer(project_open=False) as srv:
+            client = ProHttpBridgeClient(base_url=srv.base_url)
+            with self.assertRaises(NoOpenProjectError):
+                client.style_layer('M', 'L', 'polygon_outline')
+            with self.assertRaises(NoOpenProjectError):
+                client.assemble_academic_layout('L', 'M', 'T')
+
+    def test_agent_headers_unicode_and_status_fields(self):
+        client = ProHttpBridgeClient(base_url=self.mock.base_url, agent_name='Claude 桌面',
+                                     agent_version='2.0.1')
+        client.create_map('M', step_desc='[2/8] 创建研究区地图')
+        status = client.status()
+        self.assertTrue(status['agent_connected'])
+        self.assertEqual(status['agent_name'], 'Claude 桌面')
+        self.assertIsNotNone(status['last_agent_seen'])
+        self.assertIsNone(status['current_activity'])
+        entry = status['recent_logs'][-1]
+        self.assertEqual(entry['step_desc'], '[2/8] 创建研究区地图')
+        self.assertEqual(entry['agent_name'], 'Claude 桌面')
+        self.assertIn('summary', entry)
+        self.assertIsNone(entry['diagnostic'])
+        self.assertNotIn('2.0.1', json.dumps(status))
+
+    def test_current_activity_is_visible_while_request_runs(self):
+        mock = MockProBridgeServer(delays={'/health': 0.5}).start()
+        try:
+            client = ProHttpBridgeClient(base_url=mock.base_url, timeout=2.0,
+                                         agent_name='进度测试')
+            result = {}
+
+            def slow_call():
+                result['health'] = client.health(step_desc='[1/8] 正在检查连接')
+
+            thread = threading.Thread(target=slow_call)
+            thread.start()
+            deadline = time.time() + 1.0
+            while time.time() < deadline and mock.current_activity is None:
+                time.sleep(0.02)
+            self.assertIsNotNone(mock.current_activity)
+            activity = client.status()['current_activity']
+            self.assertEqual(activity['path'], '/health')
+            self.assertEqual(activity['step_desc'], '[1/8] 正在检查连接')
+            self.assertEqual(activity['agent_name'], '进度测试')
+            thread.join(timeout=3.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result['health']['status'], 'ok')
+            deadline = time.time() + 1.0
+            while time.time() < deadline and mock.current_activity is not None:
+                time.sleep(0.01)
+            self.assertIsNone(mock.current_activity)
+        finally:
+            mock.stop()
+
+    def test_error_log_carries_chinese_diagnostic(self):
+        mock = MockProBridgeServer(fail_endpoint='/map/create', fail_status=404,
+                                   fail_code='MAP_NOT_FOUND').start()
+        try:
+            client = ProHttpBridgeClient(base_url=mock.base_url,
+                                         agent_name='诊断测试')
+            with self.assertRaises(BridgeCommandError) as context:
+                client.create_map('MissingMap', step_desc='[2/8] 创建地图')
+            self.assertEqual(context.exception.code, 'MAP_NOT_FOUND')
+            status = client.status()
+            entry = [item for item in status['recent_logs']
+                     if item['path'] == '/map/create'][-1]
+            self.assertFalse(entry['ok'])
+            self.assertEqual(entry['error_code'], 'MAP_NOT_FOUND')
+            self.assertIn('地图', entry['diagnostic'])
+            self.assertEqual(entry['step_desc'], '[2/8] 创建地图')
+        finally:
+            mock.stop()
+
+    def test_save_layout_template_endpoint(self):
+        self.client.create_layout('L')
+        output = Path(self.tempdir.name) / 'saved.pagx'
+        data = self.client.save_layout_template('L', str(output))
+        self.assertTrue(data['saved'])
+        self.assertEqual(data['layout'], 'L')
+        self.assertEqual(data['output_path'], str(output))
+        self.assertTrue(output.exists())
+        self.assertEqual(data['bytes'], output.stat().st_size)
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.save_layout_template('Missing', str(output))
+        self.assertEqual(context.exception.code, 'LAYOUT_NOT_FOUND')
+
+    def test_create_layout_with_existing_template_pagx(self):
+        template = Path(self.tempdir.name) / 'journal.pagx'
+        template.write_bytes(b'original pagx')
+        data = self.client.create_layout('FromTemplate', template_pagx=str(template),
+                                         step_desc='[5/8] 使用模板创建版面')
+        self.assertEqual(data['template_pagx'], str(template))
+        self.assertEqual(self.mock.layouts['FromTemplate']['template_pagx'], str(template))
+        with self.assertRaises(ValueError):
+            self.client.create_layout('Bad', template_pagx='   ')
+
+    def test_create_layout_missing_template_pagx_is_invalid(self):
+        missing = str(Path(self.tempdir.name) / 'missing.pagx')
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.create_layout('Bad', template_pagx=missing)
+        self.assertEqual(context.exception.code, 'INVALID_REQUEST')
+
+    def test_assemble_academic_layout_applies_template_style(self):
+        self.client.create_map('M')
+        self.client.create_layout('L')
+        data = self.client.assemble_academic_layout(
+            'L', 'M', 'T', template_style={'graticule_style': 'ticks_only',
+                                           'title_pt': 18, 'legend_show_heading': True})
+        self.assertTrue(data['assembled'])
+        saved = self.mock.academic_layouts['L']['request']['template_style']
+        self.assertEqual(len(saved), 14)
+        self.assertEqual(saved['graticule_style'], 'ticks_only')
+        self.assertEqual(saved['title_pt'], 18.0)
+        self.assertTrue(saved['legend_show_heading'])
+        self.assertEqual(saved['scalebar_unit'], 'kilometers')
+        with self.assertRaises(ValueError):
+            self.client.assemble_academic_layout('L', 'M', 'T',
+                                                 template_style={'unknown': 1})
+        with self.assertRaises(ValueError):
+            self.client.assemble_academic_layout('L', 'M', 'T',
+                                                 template_style={'scalebar_divisions': 0})
+
+    def test_status_telemetry_fields_and_recent_limit(self):
+        for _ in range(25):
+            self.client.health()
+        status = self.client.status()
+        self.assertGreaterEqual(status['requests_total'], 25)
+        self.assertEqual(status['requests_failed'], 0)
+        self.assertEqual(len(status['recent_logs']), 20)
+        for entry in status['recent_logs']:
+            for key in ('timestamp', 'method', 'path', 'status', 'elapsed_ms', 'ok', 'error_code',
+                        'summary', 'step_desc', 'agent_name', 'diagnostic'):
+                self.assertIn(key, entry)
+        self.assertEqual(status['recent_logs'][-1]['path'], '/health')
+        self.assertTrue(status['agent_connected'])
+        self.assertIsNotNone(status['last_agent_seen'])
+        self.assertIsNone(status['current_activity'])
+
+    def test_telemetry_never_logs_token_and_counts_auth_failures(self):
+        with MockProBridgeServer(token='top-secret-token') as srv:
+            with self.assertRaises(BridgeAuthError):
+                ProHttpBridgeClient(base_url=srv.base_url, token='wrong').health()
+            status = ProHttpBridgeClient(base_url=srv.base_url,
+                                         token='top-secret-token').status()
+        self.assertGreaterEqual(status['requests_total'], 1)
+        self.assertGreaterEqual(status['requests_failed'], 1)
+        self.assertNotIn('top-secret-token', json.dumps(status))
+        self.assertTrue(any(item['status'] == 401 for item in status['recent_logs']))
+
+    def test_create_layout(self):
+        data = self.client.create_layout('Sheet', width_mm=420, height_mm=297, open_view=False)
+        self.assertEqual(data['layout'], 'Sheet')
+        self.assertEqual(data['width_mm'], 420.0)
+        self.assertFalse(data['open_view'])
+        self.assertEqual(self.client.status()['layouts'], ['Sheet'])
+
+    def test_export_layout_writes_mock_file(self):
+        self.client.create_layout('Sheet')
+        output = str(Path(self.tempdir.name) / 'out.png')
+        data = self.client.export_layout('Sheet', output, dpi=600)
+        self.assertTrue(data['exported'])
+        self.assertEqual(data['dpi'], 600)
+        self.assertTrue(Path(output).exists())
+        self.assertGreater(Path(output).stat().st_size, 0)
+
+    def test_export_without_layout_is_command_error(self):
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.export_layout('Missing', str(Path(self.tempdir.name) / 'x.png'))
+        self.assertEqual(context.exception.code, 'LAYOUT_NOT_FOUND')
+
+    def test_add_layer_without_map_is_command_error(self):
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.add_layer('Missing', 'data.tif')
+        self.assertEqual(context.exception.code, 'MAP_NOT_FOUND')
+
+    def test_save_project(self):
+        data = self.client.save_project()
+        self.assertTrue(data['saved'])
+
+    def test_run_arcpy_step(self):
+        data = self.client.run_arcpy_step('style_layer', {'field': 'value'})
+        self.assertEqual(data['action'], 'style_layer')
+        self.assertEqual(data['params'], {'field': 'value'})
+        self.assertTrue(data['result']['mock'])
+
+    def test_status_reflects_maps_and_layouts(self):
+        self.client.create_map('A')
+        self.client.create_layout('B')
+        status = self.client.status()
+        self.assertEqual(status['maps'], ['A'])
+        self.assertEqual(status['layouts'], ['B'])
+
+    def test_initial_maps_and_layouts(self):
+        mock = MockProBridgeServer(maps=['m1'], layouts=['l1']).start()
+        try:
+            client = ProHttpBridgeClient(base_url=mock.base_url)
+            status = client.status()
+            self.assertEqual(status['maps'], ['m1'])
+            self.assertEqual(status['layouts'], ['l1'])
+        finally:
+            mock.stop()
+
+    def test_context_manager_stops_thread_and_releases_port(self):
+        port = self.mock.port
+        self.mock.stop()
+        self.assertFalse(self.mock.running)
+        self.assertIsNone(self.mock.thread)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(('127.0.0.1', port))
+            sock.close()
+        finally:
+            sock.close()
+
+    def test_write_output_false(self):
+        mock = MockProBridgeServer(write_output=False).start()
+        try:
+            client = ProHttpBridgeClient(base_url=mock.base_url)
+            client.create_layout('L')
+            output = Path(self.tempdir.name) / 'none.png'
+            data = client.export_layout('L', str(output))
+            self.assertEqual(data['bytes'], 0)
+            self.assertFalse(output.exists())
+        finally:
+            mock.stop()
+
+
+class BridgeErrorMappingTests(unittest.TestCase):
+    def test_not_running(self):
+        client = ProHttpBridgeClient(port=free_port(), timeout=0.2)
+        with self.assertRaises(BridgeNotRunningError):
+            client.health()
+
+    def test_timeout(self):
+        with MockProBridgeServer(delay=0.3) as srv:
+            client = ProHttpBridgeClient(base_url=srv.base_url, timeout=0.05)
+            with self.assertRaises(BridgeTimeoutError):
+                client.health()
+
+    def test_auth_success_and_failure(self):
+        with MockProBridgeServer(token='sesame') as srv:
+            ProHttpBridgeClient(base_url=srv.base_url, token='sesame').health()
+            with self.assertRaises(BridgeAuthError):
+                ProHttpBridgeClient(base_url=srv.base_url, token='wrong').health()
+            with self.assertRaises(BridgeAuthError):
+                ProHttpBridgeClient(base_url=srv.base_url).health()
+
+    def test_http_403_is_auth_error(self):
+        with MockProBridgeServer(fail_endpoint='/status', fail_status=403,
+                                 fail_code='FORBIDDEN') as srv:
+            with self.assertRaises(BridgeAuthError) as context:
+                ProHttpBridgeClient(base_url=srv.base_url).status()
+            self.assertEqual(context.exception.http_status, 403)
+
+    def test_no_open_project(self):
+        with MockProBridgeServer(project_open=False) as srv:
+            client = ProHttpBridgeClient(base_url=srv.base_url)
+            self.assertFalse(client.status()['project_open'])
+            with self.assertRaises(NoOpenProjectError):
+                client.ensure_project()
+            with self.assertRaises(NoOpenProjectError):
+                client.create_map('X')
+            data = client.ensure_project(aprx_path='mock.aprx')
+            self.assertTrue(data['opened'])
+            self.assertTrue(client.status()['project_open'])
+
+    def test_no_open_project_created(self):
+        with MockProBridgeServer(project_open=False) as srv:
+            client = ProHttpBridgeClient(base_url=srv.base_url)
+            data = client.ensure_project(create_if_missing=True)
+            self.assertTrue(data['created'])
+            self.assertTrue(data['project_open'])
+
+    def test_business_500(self):
+        with MockProBridgeServer(fail_endpoint='/status', fail_status=500,
+                                 fail_code='BOOM') as srv:
+            with self.assertRaises(BridgeCommandError) as context:
+                ProHttpBridgeClient(base_url=srv.base_url).status()
+            self.assertEqual(context.exception.code, 'BOOM')
+            self.assertEqual(context.exception.http_status, 500)
+
+    def test_non_json_response(self):
+        mock = MockProBridgeServer(failures={
+            '/health': {'status': 500, 'raw_body': 'not-json'},
+        }).start()
+        try:
+            with self.assertRaises(BridgeCommandError) as context:
+                ProHttpBridgeClient(base_url=mock.base_url).health()
+            self.assertEqual(context.exception.code, 'INVALID_JSON_RESPONSE')
+        finally:
+            mock.stop()
+
+    def test_unknown_endpoint_and_method(self):
+        with MockProBridgeServer() as srv:
+            client = ProHttpBridgeClient(base_url=srv.base_url)
+            with self.assertRaises(BridgeCommandError) as context:
+                client._request('GET', '/missing')
+            self.assertEqual(context.exception.code, 'NOT_FOUND')
+            with self.assertRaises(BridgeCommandError) as context:
+                client._request('POST', '/health')
+            self.assertEqual(context.exception.code, 'METHOD_NOT_ALLOWED')
+
+    def test_custom_opener_timeout_skips_real_tcp_probe(self):
+        class TimeoutOpener:
+            def __init__(self, error):
+                self.error = error
+
+            def __call__(self, request, timeout=None):
+                raise self.error
+
+        for error in (TimeoutError('fake timeout'), socket.timeout('fake timeout')):
+            client = ProHttpBridgeClient(port=free_port(), timeout=0.1,
+                                         opener=TimeoutOpener(error))
+            with self.assertRaises(BridgeTimeoutError):
+                client.health()
+
+    def test_auth_error_uses_clean_json_code_message_and_envelope(self):
+        with MockProBridgeServer(fail_endpoint='/status', fail_status=401,
+                                 fail_code='AUTH_FAILED',
+                                 fail_message='Bad token') as srv:
+            with self.assertRaises(BridgeAuthError) as context:
+                ProHttpBridgeClient(base_url=srv.base_url).status()
+            error = context.exception
+            self.assertEqual(error.message, 'Bad token')
+            self.assertNotIn('{', error.message)
+            self.assertEqual(error.code, 'AUTH_FAILED')
+            self.assertTrue(error.envelope)
+            self.assertEqual(error.envelope['error']['code'], 'AUTH_FAILED')
+
+    def test_stop_after_timeout_leaves_no_listener(self):
+        srv = MockProBridgeServer(delay=0.2).start()
+        port = srv.port
+        client = ProHttpBridgeClient(base_url=srv.base_url, timeout=0.03)
+        with self.assertRaises(BridgeTimeoutError):
+            client.health()
+        srv.stop()
+        self.assertIsNone(srv.thread)
+        with self.assertRaises(OSError):
+            socket.create_connection(('127.0.0.1', port), timeout=0.15).close()
+
+    def test_all_exceptions_share_base(self):
+        for cls in (BridgeNotRunningError, NoOpenProjectError, BridgeTimeoutError,
+                    BridgeCommandError, BridgeAuthError):
+            self.assertTrue(issubclass(cls, ProBridgeError))
+
+
+class MCPPackageImportTests(unittest.TestCase):
+    def test_from_repository_root_package_import_calls_tools(self):
+        code = r'''
+import json
+import tempfile
+from scripts import mcp_server
+
+server = mcp_server.GeoCartoMCPServer()
+
+def call(name, arguments):
+    response = server.handle_json(json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }))
+    return response["result"]["isError"]
+
+with tempfile.TemporaryDirectory() as folder:
+    print(json.dumps({
+        "classify": call("classify_values", {"values": [1, 2, 3, 100]}),
+        "preset": call("get_thematic_preset", {"topic": "population"}),
+        "qa": call("run_map_qa", {"spec": {"export_dpi": 300, "title": "T", "font": "SimSun"}}),
+        "cloud": call("cloud_cache_stats", {"cache_dir": folder}),
+        "float_n": call("sample_palette", {"palette_name": "ylorrd", "n_classes": 5.0}),
+        "int_n": call("sample_palette", {"palette_name": "ylorrd", "n_classes": 5}),
+        "layout": call("optimize_layout", {"sample_kind": "diagonal"}),
+        "render": call("render_academic_map", {"mode": "plan", "title": "Demo",
+                                                "topic": "dem_elevation",
+                                                "data_path": "C:/data/dem.tif",
+                                                "values": [500, 700, 900, 1500, 2100],
+                                                "sample_kind": "wide"}),
+        "templates": call("list_academic_templates", {}),
+    }))
+'''
+        env = os.environ.copy()
+        env.pop('PYTHONPATH', None)
+        completed = subprocess.run(
+            [sys.executable, '-c', code], cwd=str(ROOT), env=env,
+            capture_output=True, text=True, encoding='utf-8', timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        lines = [line for line in completed.stdout.splitlines() if line.strip()]
+        results = json.loads(lines[-1])
+        self.assertEqual(results, {
+            'classify': False, 'preset': False, 'qa': False, 'cloud': False,
+            'float_n': False, 'int_n': False, 'layout': False, 'render': False,
+            'templates': False,
+        })
+
+
+class MCPProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.server = GeoCartoMCPServer()
+
+    def test_initialize_contract(self):
+        response = rpc(self.server, 'initialize', {'protocolVersion': '2024-11-05'})
+        result = response['result']
+        self.assertEqual(result['protocolVersion'], MCP_PROTOCOL_VERSION)
+        self.assertEqual(result['capabilities'], {'tools': {}})
+        self.assertEqual(result['serverInfo'], {'name': SERVER_NAME, 'version': SERVER_VERSION})
+        self.assertEqual(SERVER_NAME, 'geocarto-pro')
+        self.assertEqual(SERVER_VERSION, '0.3.0')
+
+    def test_initialize_captures_client_agent_identity(self):
+        bridge = ProHttpBridgeClient()
+        server = GeoCartoMCPServer(bridge=bridge)
+        response = rpc(server, 'initialize', {
+            'protocolVersion': '2024-11-05',
+            'clientInfo': {'name': 'Antigravity', 'version': '1.2.3'},
+        })
+        self.assertEqual(response['result']['serverInfo']['name'], SERVER_NAME)
+        self.assertEqual(bridge.agent_name, 'Antigravity')
+        self.assertEqual(bridge.agent_version, '1.2.3')
+        # malformed clientInfo never breaks the handshake
+        rpc(server, 'initialize', {'clientInfo': {'name': '', 'version': 3}})
+        self.assertEqual(bridge.agent_name, 'Antigravity')
+
+    def test_initialized_notification_has_no_response(self):
+        message = {'jsonrpc': '2.0', 'method': 'notifications/initialized'}
+        self.assertIsNone(self.server.handle_json(json.dumps(message)))
+
+    def test_ping(self):
+        self.assertEqual(rpc(self.server, 'ping')['result'], {})
+
+    def test_tools_list_contains_fifteen_tools(self):
+        tools = rpc(self.server, 'tools/list')['result']['tools']
+        self.assertEqual(len(tools), 15)
+        self.assertEqual([tool['name'] for tool in tools], [
+            'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
+            'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
+            'optimize_layout', 'render_academic_map', 'list_academic_templates',
+            'analyze_water_context', 'plan_multipanel_layout', 'get_spatial_stats_symbology',
+            'discover_local_data',
+        ])
+
+    def test_tools_list_schemas(self):
+        tools = {tool['name']: tool for tool in rpc(self.server, 'tools/list')['result']['tools']}
+        for tool in tools.values():
+            self.assertEqual(tool['inputSchema']['type'], 'object')
+            self.assertIsInstance(tool['inputSchema']['properties'], dict)
+            self.assertIsInstance(tool['inputSchema']['required'], list)
+        self.assertIn('values', tools['classify_values']['inputSchema']['properties'])
+        self.assertIn('topic', tools['get_thematic_preset']['inputSchema']['properties'])
+        self.assertIn('system_name', tools['get_landcover_table']['inputSchema']['properties'])
+        self.assertIn('n_classes', tools['sample_palette']['inputSchema']['properties'])
+        self.assertIn('spec', tools['run_map_qa']['inputSchema']['properties'])
+        self.assertIn('cache_dir', tools['cloud_cache_stats']['inputSchema']['properties'])
+        self.assertEqual(tools['pro_bridge_status']['inputSchema']['required'], [])
+        self.assertEqual(tools['pro_live_export']['inputSchema']['required'],
+                         ['layout_name', 'output_path'])
+        self.assertIn('sample_kind',
+                      tools['optimize_layout']['inputSchema']['properties'])
+        self.assertIn('polygons', tools['optimize_layout']['inputSchema']['properties'])
+        self.assertIn('oneOf', tools['optimize_layout']['inputSchema'])
+        for key in ('mode', 'title', 'strict_qa', 'create_project_if_missing',
+                    'template', 'template_pagx', 'auto_basemap'):
+            self.assertIn(key, tools['render_academic_map']['inputSchema']['properties'])
+        self.assertIn('template_style',
+                      tools['render_academic_map']['inputSchema']['properties'])
+        self.assertEqual(tools['list_academic_templates']['inputSchema']['required'], [])
+        self.assertEqual(tools['analyze_water_context']['inputSchema']['required'], ['bbox_wgs84'])
+
+    def test_unknown_method(self):
+        response = rpc(self.server, 'not/a/method')
+        self.assertEqual(response['error']['code'], -32601)
+
+    def test_parse_error(self):
+        response = self.server.handle_json('{not json')
+        self.assertEqual(response['error']['code'], -32700)
+        self.assertIsNone(response['id'])
+
+    def test_invalid_request(self):
+        for message in ([], {'jsonrpc': '1.0', 'id': 1, 'method': 'ping'},
+                        {'jsonrpc': '2.0', 'id': 1}):
+            response = self.server.handle_json(json.dumps(message))
+            self.assertEqual(response['error']['code'], -32600)
+
+    def test_invalid_params(self):
+        response = rpc(self.server, 'tools/list', [])
+        self.assertEqual(response['error']['code'], -32602)
+
+    def test_unknown_tool_is_invalid_params(self):
+        response = tool_call(self.server, 'missing_tool', {})
+        self.assertEqual(response['error']['code'], -32602)
+
+    def test_tools_call_requires_name_and_object_arguments(self):
+        response = rpc(self.server, 'tools/call', {'arguments': {}})
+        self.assertEqual(response['error']['code'], -32602)
+        response = rpc(self.server, 'tools/call', {'name': 'classify_values',
+                                                   'arguments': [1, 2]})
+        self.assertEqual(response['error']['code'], -32602)
+
+    def test_tool_execution_error_is_iserror(self):
+        response = tool_call(self.server, 'classify_values', {})
+        text = tool_error(self, response)
+        self.assertIn('missing required', text.lower())
+
+    def test_id_is_preserved(self):
+        for request_id in (7, 'abc'):
+            response = rpc(self.server, 'ping', request_id=request_id)
+            self.assertEqual(response['id'], request_id)
+
+    def test_missing_jsonrpc_is_invalid_request(self):
+        response = self.server.handle_json(json.dumps({'id': 1, 'method': 'ping'}))
+        self.assertEqual(response['error']['code'], -32600)
+
+
+class MCPToolTests(unittest.TestCase):
+    def setUp(self):
+        self.mock = MockProBridgeServer().start()
+        self.bridge = ProHttpBridgeClient(base_url=self.mock.base_url, timeout=2.0)
+        self.bridge.create_layout('L')
+        self.server = GeoCartoMCPServer(bridge=self.bridge)
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+
+    def tearDown(self):
+        self.mock.stop()
+
+    def test_classify_values(self):
+        response = tool_call(self.server, 'classify_values', {
+            'values': [1, 2, 3, 100, 20000], 'classes': 5, 'method': 'auto',
+        })
+        payload = tool_payload(self, response)
+        self.assertIn('breaks', payload)
+        self.assertIn('method_used', payload)
+        self.assertGreaterEqual(len(payload['labels']), 1)
+
+    def test_get_thematic_preset(self):
+        payload = tool_payload(self, tool_call(self.server, 'get_thematic_preset',
+                                               {'topic': '人口'}))
+        self.assertEqual(payload['id'], 'population_density')
+        self.assertEqual(payload['language'], 'zh')
+
+    def test_get_landcover_table(self):
+        payload = tool_payload(self, tool_call(self.server, 'get_landcover_table', {
+            'system_name': 'cnlucc', 'level': 'primary',
+        }))
+        self.assertEqual(len(payload), 6)
+        self.assertEqual(payload[0][0], 1)
+
+    def test_sample_palette(self):
+        payload = tool_payload(self, tool_call(self.server, 'sample_palette', {
+            'palette_name': 'ylorrd', 'n_classes': 7,
+        }))
+        self.assertEqual(len(payload), 7)
+        self.assertTrue(all(len(color) == 3 for color in payload))
+
+    def test_run_map_qa_pass(self):
+        spec = {'export_dpi': 300, 'title': 'T', 'font': 'SimSun'}
+        payload = tool_payload(self, tool_call(self.server, 'run_map_qa', {'spec': spec}))
+        self.assertTrue(payload['passed'])
+        self.assertEqual(payload['pass_count'], 12)
+
+    def test_run_map_qa_markdown(self):
+        spec = {'export_dpi': 300, 'title': 'T', 'font': 'SimSun'}
+        payload = tool_payload(self, tool_call(self.server, 'run_map_qa', {
+            'spec': spec, 'as_markdown': True,
+        }))
+        self.assertIn('markdown', payload)
+        self.assertIn('QA01_EXPORT_DPI', payload['markdown'])
+
+    def test_cloud_cache_stats(self):
+        payload = tool_payload(self, tool_call(self.server, 'cloud_cache_stats',
+                                               {'cache_dir': self.tempdir.name}))
+        self.assertEqual(payload['file_count'], 0)
+        self.assertEqual(payload['total_bytes'], 0)
+
+    def test_pro_bridge_status(self):
+        payload = tool_payload(self, tool_call(self.server, 'pro_bridge_status', {}))
+        self.assertTrue(payload['project_open'])
+        self.assertIn('maps', payload)
+
+    def test_initialize_agent_identity_reaches_pro_status(self):
+        rpc(self.server, 'initialize', {
+            'clientInfo': {'name': 'Claude Desktop', 'version': '0.9.0'},
+        })
+        payload = tool_payload(self, tool_call(self.server, 'pro_bridge_status', {}))
+        self.assertEqual(payload['agent_name'], 'Claude Desktop')
+        self.assertTrue(payload['agent_connected'])
+        self.assertIsNotNone(payload['last_agent_seen'])
+
+    def test_pro_live_export(self):
+        output = str(Path(self.tempdir.name) / 'live.png')
+        payload = tool_payload(self, tool_call(self.server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': output, 'dpi': 300,
+        }))
+        self.assertTrue(payload['exported'])
+        self.assertTrue(Path(output).exists())
+
+    def test_pro_live_export_qa_block(self):
+        output = Path(self.tempdir.name) / 'blocked.png'
+        response = tool_call(self.server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': str(output),
+            'qa_spec': {'export_dpi': 100, 'title': 'T', 'font': 'SimSun'},
+        })
+        text = tool_error(self, response)
+        self.assertIn('QA preflight failed', text)
+        self.assertFalse(output.exists())
+
+    def test_pro_live_export_with_qa_report(self):
+        output = str(Path(self.tempdir.name) / 'checked.png')
+        payload = tool_payload(self, tool_call(self.server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': output,
+            'qa_spec': {'export_dpi': 300, 'title': 'T', 'font': 'SimSun'},
+        }))
+        self.assertIn('qa_report', payload)
+        self.assertTrue(payload['qa_report']['passed'])
+
+    def test_no_bridge_tools_are_iserror(self):
+        server = GeoCartoMCPServer()
+        self.assertIn('No ProHttpBridgeClient',
+                      tool_error(self, tool_call(server, 'pro_bridge_status', {})))
+        self.assertIn('No ProHttpBridgeClient',
+                      tool_error(self, tool_call(server, 'pro_live_export', {
+                          'layout_name': 'L', 'output_path': 'x.png',
+                      })))
+
+    def test_integral_float_integer_arguments_are_normalised(self):
+        float_result = tool_payload(self, tool_call(self.server, 'sample_palette', {
+            'palette_name': 'ylorrd', 'n_classes': 5.0,
+        }))
+        int_result = tool_payload(self, tool_call(self.server, 'sample_palette', {
+            'palette_name': 'ylorrd', 'n_classes': 5,
+        }))
+        self.assertEqual(float_result, int_result)
+        self.assertEqual(len(float_result), 5)
+        classify_float = tool_payload(self, tool_call(self.server, 'classify_values', {
+            'values': [1, 2, 3, 100], 'classes': 5.0,
+        }))
+        classify_int = tool_payload(self, tool_call(self.server, 'classify_values', {
+            'values': [1, 2, 3, 100], 'classes': 5,
+        }))
+        self.assertEqual(classify_float, classify_int)
+        output = str(Path(self.tempdir.name) / 'float_dpi.png')
+        export = tool_payload(self, tool_call(self.server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': output, 'dpi': 300.0,
+        }))
+        self.assertEqual(export['dpi'], 300)
+
+    def test_optimize_layout_sample_kind(self):
+        payload = tool_payload(self, tool_call(self.server, 'optimize_layout', {
+            'sample_kind': 'diagonal',
+        }))
+        self.assertIn('placements', payload)
+        self.assertIn('metrics', payload)
+        self.assertIn('qa_layout_meta', payload)
+        json.dumps(payload, ensure_ascii=False)
+
+    def test_optimize_layout_custom_polygons(self):
+        payload = tool_payload(self, tool_call(self.server, 'optimize_layout', {
+            'polygons': [[[0, 0], [10, 0], [10, 10], [0, 10]]],
+            'grid_size': 40,
+        }))
+        self.assertEqual(payload['geometry_type'], 'compact')
+        self.assertIn('placements', payload)
+
+    def test_optimize_layout_requires_exactly_one_input(self):
+        text = tool_error(self, tool_call(self.server, 'optimize_layout', {}))
+        self.assertIn('exactly one', text)
+        text = tool_error(self, tool_call(self.server, 'optimize_layout', {
+            'sample_kind': 'compact',
+            'polygons': [[[0, 0], [10, 0], [10, 10]]],
+        }))
+        self.assertIn('exactly one', text)
+
+    @staticmethod
+    def render_request(**overrides):
+        request = {'title': 'Demo elevation', 'topic': 'dem_elevation',
+                   'data_path': 'C:/data/dem.tif',
+                   'values': [500, 620, 700, 900, 1100, 1300, 1500, 1600, 1800, 2100],
+                   'sample_kind': 'wide'}
+        request.update(overrides)
+        return request
+
+    def test_render_academic_map_plan(self):
+        payload = tool_payload(self, tool_call(
+            self.server, 'render_academic_map', self.render_request(mode='plan')))
+        self.assertEqual(payload['title'], 'Demo elevation')
+        self.assertEqual(len(payload['live_steps']), 8)
+        self.assertIn('classification', payload)
+        self.assertIn('qa_report', payload)
+
+    def test_analyze_water_context_tool(self):
+        coastal = tool_payload(self, tool_call(self.server, 'analyze_water_context', {
+            'bbox_wgs84': [119.5, 35.58, 121.0, 37.15],
+        }))
+        self.assertEqual(coastal['scene_type'], 'coastal_ocean')
+        self.assertTrue(coastal['is_coastal'])
+        inland = tool_payload(self, tool_call(self.server, 'analyze_water_context', {
+            'bbox_wgs84': [106.34, 35.24, 108.76, 37.17],
+        }))
+        self.assertEqual(inland['scene_type'], 'inland_terrestrial')
+        self.assertFalse(inland['is_coastal'])
+
+    def test_plan_multipanel_and_spatial_stats_tools(self):
+        triple = tool_payload(self, tool_call(self.server, 'plan_multipanel_layout', {
+            'family': 'triple', 'include_south_sea': True,
+        }))
+        self.assertEqual(triple['family'], 'study_triple')
+        self.assertEqual(len(triple['panels']), 4)
+
+        sm = tool_payload(self, tool_call(self.server, 'plan_multipanel_layout', {
+            'family': 'small_multiples', 'n_panels': 3, 'region_aspect': 1.2,
+            'titles': ['2000', '2010', '2020'],
+        }))
+        self.assertEqual(sm['family'], 'small_multiples')
+        self.assertEqual(sm['legend_mode'], 'cell')
+
+        gi = tool_payload(self, tool_call(self.server, 'get_spatial_stats_symbology', {
+            'kind': 'gi_bin',
+        }))
+        self.assertEqual(gi['style_kind'], 'polygon_unique')
+        self.assertEqual(len(gi['unique_values']), 7)
+
+        lisa = tool_payload(self, tool_call(self.server, 'get_spatial_stats_symbology', {
+            'kind': 'lisa_cotype', 'english': True,
+        }))
+        self.assertEqual(len(lisa['unique_values']), 5)
+
+    def test_mcp_server_cli_stdio_subprocess(self):
+        script = str(ROOT / 'scripts' / 'mcp_server.py')
+        requests_text = '\n'.join([
+            json.dumps({
+                'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                'params': {'clientInfo': {'name': 'ExternalAgent', 'version': '1.0'}},
+            }),
+            json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}}),
+            json.dumps({
+                'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                'params': {'name': 'analyze_water_context',
+                           'arguments': {'bbox_wgs84': [119.5, 35.58, 121.0, 37.15]}},
+            }),
+        ]) + '\n'
+        completed = subprocess.run(
+            [sys.executable, script, '--no-bridge'],
+            input=requests_text, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
+        self.assertEqual(len(lines[1]['result']['tools']), 15)
+        payload = json.loads(lines[2]['result']['content'][0]['text'])
+        self.assertEqual(payload['scene_type'], 'coastal_ocean')
+
+    def test_discover_local_data_tool(self):
+        root = Path(self.tempdir.name) / 'china_pack'
+        (root / 'dem').mkdir(parents=True)
+        (root / 'dem' / 'guangdong_dem_30m.tif').write_bytes(b'fake')
+        (root / 'clcd_2023.tif').write_bytes(b'fake')
+        (root / 'worldpop_2020.tif').write_bytes(b'fake')
+        (root / 'china_province.shp').write_bytes(b'fake')
+        cat = Path(self.tempdir.name) / 'oss_cog.json'
+        cat.write_text(json.dumps({'dem': 'https://oss-cn-hangzhou.example.com/dem_cog.tif'}), encoding='utf-8')
+        payload = tool_payload(self, tool_call(self.server, 'discover_local_data', {
+            'data_root': str(root), 'cog_catalog': str(cat),
+        }))
+        self.assertEqual(payload['local_data']['counts']['dem'], 1)
+        self.assertEqual(payload['local_data']['counts']['landcover'], 1)
+        self.assertEqual(payload['local_data']['counts']['population'], 1)
+        self.assertEqual(payload['local_data']['counts']['admin'], 1)
+        self.assertIn('dem', payload['custom_cog_catalog'])
+
+    def test_setup_mcp_and_loopback_proxy_bypass(self):
+        import setup_mcp
+        cfg = setup_mcp.build_mcp_config(
+            repo_root=ROOT, python_exe='D:\\ArcGIS\\python.exe', port=18765, data_root='D:\\gis_data',
+        )
+        entry = cfg['mcpServers']['geocarto-pro']
+        self.assertEqual(entry['command'], 'D:\\ArcGIS\\python.exe')
+        self.assertTrue(entry['args'][0].endswith('mcp_server.py'))
+        self.assertEqual(entry['env']['GEOCARTO_DATA_ROOT'], 'D:\\gis_data')
+
+        # Merging preserves pre-existing MCP servers
+        target = Path(self.tempdir.name) / 'mcp.json'
+        target.write_text(json.dumps({'mcpServers': {'other': {'command': 'node'}}}), encoding='utf-8')
+        setup_mcp.merge_mcp_config_file(target, cfg)
+        merged = json.loads(target.read_text(encoding='utf-8'))
+        self.assertIn('other', merged['mcpServers'])
+        self.assertIn('geocarto-pro', merged['mcpServers'])
+
+        # ProHttpBridgeClient default opener bypasses Windows system proxy
+        client = ProHttpBridgeClient(port=18765)
+        self.assertIsNot(client._opener, __import__('urllib.request').request.urlopen)
+
+    def test_render_academic_map_plan_with_template(self):
+        payload = tool_payload(self, tool_call(
+            self.server, 'render_academic_map',
+            self.render_request(mode='plan', template='地理学报')))
+        self.assertEqual(payload['template'], 'acta_geographica')
+        self.assertEqual(payload['page_mm'], [420.0, 297.0])
+        self.assertEqual(payload['template_style']['graticule_style'], 'grid')
+
+    def test_list_academic_templates_tool(self):
+        payload = tool_payload(self, tool_call(
+            self.server, 'list_academic_templates', {}))
+        self.assertEqual([item['name'] for item in payload], [
+            'acta_geographica', 'sci_journal', 'watershed_terrain', 'compact_report'])
+        self.assertEqual(len(payload[0]['template_style']), 14)
+
+    def test_render_academic_map_live_against_mock(self):
+        output = str(Path(self.tempdir.name) / 'academic.png')
+        payload = tool_payload(self, tool_call(self.server, 'render_academic_map', {
+            **self.render_request(mode='live', output_path=output),
+            'strict_qa': True,
+        }))
+        self.assertEqual(payload['mode'], 'live')
+        self.assertEqual(len(payload['steps_completed']), 8)
+        self.assertTrue(Path(output).exists())
+        self.assertIn(('GeoCartoMap', 'dem'), self.mock.layer_styles)
+
+    def test_render_academic_map_qa_block_has_no_http_calls(self):
+        with MockProBridgeServer() as mock_server:
+            bridge = ProHttpBridgeClient(base_url=mock_server.base_url)
+            server = GeoCartoMCPServer(bridge=bridge)
+            response = tool_call(server, 'render_academic_map', {
+                **self.render_request(mode='live', export_dpi=100),
+                'output_path': str(Path(self.tempdir.name) / 'blocked.png'),
+            })
+            text = tool_error(self, response)
+        self.assertIn('QA', text)
+        self.assertEqual(mock_server.maps, {})
+        self.assertEqual(mock_server.layouts, {})
+
+    def test_render_academic_map_live_without_bridge_is_iserror(self):
+        server = GeoCartoMCPServer()
+        response = tool_call(server, 'render_academic_map', {
+            **self.render_request(mode='live'),
+            'output_path': str(Path(self.tempdir.name) / 'none.png'),
+        })
+        self.assertIn('bridge_client', tool_error(self, response))
+
+    def test_invalid_tool_arguments_are_iserror(self):
+        response = tool_call(self.server, 'classify_values', {})
+        self.assertTrue(response['result']['isError'])
+        response = tool_call(self.server, 'sample_palette', {'palette_name': 'ylorrd',
+                                                            'n_classes': 1})
+        self.assertTrue(response['result']['isError'])
+        response = tool_call(self.server, 'get_thematic_preset', {'topic': ''})
+        self.assertTrue(response['result']['isError'])
+
+
+class MCPStdioTests(unittest.TestCase):
+    def setUp(self):
+        self.server = GeoCartoMCPServer()
+
+    def test_multi_message_pipeline(self):
+        messages = [
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize'},
+            {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+            {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+            {'jsonrpc': '2.0', 'id': 3, 'method': 'ping'},
+            {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+             'params': {'name': 'classify_values', 'arguments': {'values': [1, 2, 3]}}},
+        ]
+        in_stream = io.StringIO('\n'.join(json.dumps(m, ensure_ascii=False)
+                                          for m in messages) + '\n')
+        out_stream = io.StringIO()
+        self.server.serve_stdio(in_stream, out_stream)
+        lines = [line for line in out_stream.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 4)
+        decoded = [json.loads(line) for line in lines]
+        self.assertEqual([item['id'] for item in decoded], [1, 2, 3, 4])
+
+    def test_blank_lines_are_ignored(self):
+        out_stream = io.StringIO()
+        self.server.serve_stdio(io.StringIO('\n\n'), out_stream)
+        self.assertEqual(out_stream.getvalue(), '')
+
+    def test_invalid_json_and_unknown_method(self):
+        out_stream = io.StringIO()
+        self.server.serve_stdio(io.StringIO('{bad\n'
+                                            '{"jsonrpc":"2.0","id":9,"method":"nope"}\n'),
+                                out_stream)
+        lines = out_stream.getvalue().splitlines()
+        self.assertEqual(json.loads(lines[0])['error']['code'], -32700)
+        self.assertEqual(json.loads(lines[1])['error']['code'], -32601)
+
+    def test_unknown_notification_produces_no_output(self):
+        out_stream = io.StringIO()
+        self.server.serve_stdio(io.StringIO(
+            '{"jsonrpc":"2.0","method":"notifications/cancelled"}\n'), out_stream)
+        self.assertEqual(out_stream.getvalue(), '')
+
+    def test_notification_does_not_block_later_messages(self):
+        in_stream = io.StringIO(
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+            '{"jsonrpc":"2.0","id":10,"method":"ping"}\n')
+        out_stream = io.StringIO()
+        self.server.serve_stdio(in_stream, out_stream)
+        decoded = json.loads(out_stream.getvalue().strip())
+        self.assertEqual(decoded['id'], 10)
+
+
+if __name__ == '__main__':
+    unittest.main()

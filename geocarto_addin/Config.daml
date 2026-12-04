@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GeoCarto HTTP Bridge: ribbon registration.  Element names and nesting follow the Esri ArcGIS Pro
+     Add-In schema exactly (it is case sensitive): <modules><insertModule> holding <groups><group> and
+     <controls><button>; only the AddInInfo children are spelled in Pascal case.  desktopVersion="3.3"
+     is the documented baseline for a build against ArcGIS Pro 3.3 - 3.5 (.NET 8); build_addin.ps1
+     rewrites it to the installed Pro's version because the package is compiled against exactly that
+     Pro. -->
+<ArcGIS defaultAssembly="GeoCartoBridge.dll" defaultNamespace="GeoCartoBridge"
+        xmlns="http://schemas.esri.com/DADF/Registry"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="http://schemas.esri.com/DADF/Registry/Daml.xsd">
+  <AddInInfo id="{0B7C816A-EF17-499A-9618-72B1A4550080}" version="0.3.0" desktopVersion="3.3">
+    <Name>GeoCarto HTTP Bridge</Name>
+    <Description>Loopback HTTP bridge for live ArcGIS Pro editing: maps, layers, layouts and a whitelisted set of geoprocessing steps.</Description>
+    <Author>GeoCarto</Author>
+    <Company>GeoCarto</Company>
+    <Date>2026-12-01</Date>
+    <Source>GeoCarto-Pro</Source>
+  </AddInInfo>
+
+  <modules>
+    <!-- Loaded with Pro: starts and stops the loopback HTTP server. -->
+    <insertModule id="GeoCartoBridge_Module" className="GeoCartoModule" autoLoad="true" caption="GeoCarto HTTP Bridge">
+      <groups>
+        <group id="GeoCartoBridge_Group" caption="GeoCarto Bridge" appearsOnAddInTab="true">
+          <button refID="GeoCartoBridge_StatusButton" size="large" />
+        </group>
+      </groups>
+      <controls>
+        <button id="GeoCartoBridge_StatusButton" className="StatusButton" caption="GeoCarto HTTP Bridge"
+                loadOnClick="true" keytip="GB">
+          <tooltip heading="GeoCarto HTTP Bridge">
+            Shows the loopback address of the bridge, whether a token is required, the number of requests
+            served and whether a project is open.
+            <disabledText />
+          </tooltip>
+        </button>
+      </controls>
+    </insertModule>
+  </modules>
+</ArcGIS>

@@ -1,0 +1,1484 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.Json;
+using System.Threading.Tasks;
+using ArcGIS.Core.CIM;
+using ArcGIS.Core.Geometry;
+using ArcGIS.Desktop.Core;
+using ArcGIS.Desktop.Core.Geoprocessing;
+using ArcGIS.Desktop.Framework.Threading.Tasks;
+using ArcGIS.Desktop.Layouts;
+using ArcGIS.Desktop.Mapping;
+
+namespace GeoCartoBridge
+{
+    /// <summary>
+    /// The nine bridge operations implemented with the ArcGIS Pro SDK.  Access to Pro objects happens
+    /// inside <c>QueuedTask.Run</c> (the Main CIM Thread); UI panes are opened through
+    /// <c>ProApp.Panes</c> from there, as the Pro SDK samples do.  The exception is opening or creating
+    /// a project (<see cref="EnsureProjectAsync"/>), which runs on the Pro UI thread.  Failures are
+    /// reported as <see cref="BridgeException"/> with a protocol error code; the HTTP layer never sees
+    /// a raw SDK exception.
+    /// </summary>
+    public sealed class ProOperations : IProOperationExecutor
+    {
+        /// <summary>Action -> geoprocessing tool and the request keys mapped to its parameters, in order.</summary>
+        public static readonly IReadOnlyDictionary<string, GpAction> AllowedActions =
+            new Dictionary<string, GpAction>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["clip"] = new GpAction("Clip_analysis", "in_features", "clip_features", "out_feature_class"),
+                ["project"] = new GpAction("Project_management", "in_dataset", "out_dataset", "out_coordinate_system"),
+                ["build_pyramids"] = new GpAction("BuildPyramids_management", "in_raster_dataset"),
+                ["calculate_statistics"] = new GpAction("CalculateStatistics_management", "in_raster_dataset", "xdim", "ydim"),
+            };
+
+        private static readonly TimeSpan PaneTimeout = TimeSpan.FromSeconds(3);
+        private static string? _proVersion;
+
+        /// <summary>One whitelisted geoprocessing action.</summary>
+        public sealed class GpAction
+        {
+            public GpAction(string tool, params string[] keys)
+            {
+                Tool = tool;
+                Keys = keys;
+            }
+
+            public string Tool { get; }
+            public IReadOnlyList<string> Keys { get; }
+        }
+
+        // ------------------------------------------------------------------------------ health ----
+        public Task<object> HealthAsync()
+        {
+            return QueuedTask.Run<object>(() =>
+            {
+                var data = new Dictionary<string, object?>
+                {
+                    ["status"] = "ok",
+                    ["api_version"] = BridgeContract.ApiVersion,
+                    ["pro_version"] = ProVersion,
+                    ["addin_version"] = BridgeContract.AddInVersion,
+                    ["project_open"] = Project.Current != null,
+                };
+                return data;
+            });
+        }
+
+        // ------------------------------------------------------------------------------ status ----
+        public Task<object> StatusAsync()
+        {
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = Project.Current;      // null while Pro shows the start page
+                var data = new Dictionary<string, object?>
+                {
+                    ["project_open"] = project != null,
+                    ["project_path"] = ProjectPath(project),
+                    ["maps"] = project == null ? new List<string>() : ItemNames<MapProjectItem>(project),
+                    ["layouts"] = project == null ? new List<string>() : ItemNames<LayoutProjectItem>(project),
+                    ["active_view"] = ActiveViewCaption(),
+                };
+                return data;
+            });
+        }
+
+        // ----------------------------------------------------------------------- project/ensure ----
+        /// <summary>
+        /// Ensures a project is open.  A project that is already open is reported as it is, whatever
+        /// else the request says.  Only while Pro is on the start page does the request decide:
+        /// 409 <c>NO_OPEN_PROJECT</c> when neither <c>aprx_path</c> nor <c>create_if_missing</c> is
+        /// given, otherwise the project is created or opened on the Pro UI thread.
+        /// </summary>
+        public Task<object> EnsureProjectAsync(JsonElement body)
+        {
+            var aprxPath = BridgeBody.OptionalText(body, "aprx_path");
+            var createIfMissing = BridgeBody.Boolean(body, "create_if_missing", false);
+            return OnUiThreadAsync(async () =>
+            {
+                var project = Project.Current;
+                var opened = false;
+                var created = false;
+                if (project == null)
+                {
+                    if (string.IsNullOrWhiteSpace(aprxPath) && !createIfMissing)
+                    {
+                        throw new BridgeException(409, BridgeContract.Codes.NoOpenProject,
+                                                  "No project is open; pass aprx_path or create_if_missing=true");
+                    }
+                    try
+                    {
+                        if (createIfMissing)
+                        {
+                            var settings = new CreateProjectSettings();
+                            if (!string.IsNullOrWhiteSpace(aprxPath))
+                            {
+                                settings.Name = Path.GetFileNameWithoutExtension(aprxPath);
+                                var folder = Path.GetDirectoryName(aprxPath);
+                                if (!string.IsNullOrEmpty(folder))
+                                {
+                                    settings.LocationPath = folder;
+                                    settings.CreateNewProjectFolder = false;
+                                }
+                            }
+                            var createdProject = await Project.CreateAsync(settings);
+                            if (createdProject == null)
+                            {
+                                throw new InvalidOperationException("Pro declined to create the project " + aprxPath);
+                            }
+                            project = createdProject;
+                            created = true;
+                        }
+                        else
+                        {
+                            var openedProject = await Project.OpenAsync(aprxPath!);
+                            if (openedProject == null)
+                            {
+                                throw new InvalidOperationException("Pro could not open " + aprxPath);
+                            }
+                            project = openedProject;
+                            opened = true;
+                        }
+                        project = Project.Current;
+                    }
+                    catch (Exception ex) when (!(ex is BridgeException))
+                    {
+                        throw new BridgeException(500, BridgeContract.Codes.ProjectFailed,
+                                                  "Project could not be " + (createIfMissing ? "created" : "opened") + ": " + ex.Message);
+                    }
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["project_open"] = project != null,
+                    ["project_path"] = ProjectPath(project),
+                    ["opened"] = opened,
+                    ["created"] = created,
+                };
+            });
+        }
+
+        // --------------------------------------------------------------------------- map/create ----
+        public Task<object> CreateMapAsync(JsonElement body)
+        {
+            var name = BridgeBody.RequiredText(body, "name");
+            var clearBasemaps = BridgeBody.Boolean(body, "clear_default_basemaps", true);
+            return QueuedTask.Run<object>(async () =>
+            {
+                var project = RequireProject();
+                var map = MapFactory.Instance.CreateMap(name);
+                if (map == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError, "Map could not be created");
+                }
+                if (clearBasemaps && map.Layers.Count > 0)
+                {
+                    map.RemoveLayers(map.Layers.ToList());
+                }
+                try
+                {
+                    // The pane belongs to the WPF UI thread; QueuedTask.Run is the Main CIM Thread.
+                    await OnUiThreadAsync(() => ProApp.Panes.CreateMapPaneAsync(map));
+                }
+                catch (Exception ex)
+                {
+                    BridgeLog.Error("map pane could not be opened", ex);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["map"] = map.Name,
+                    ["created"] = true,
+                    ["clear_default_basemaps"] = clearBasemaps,
+                    ["maps"] = ItemNames<MapProjectItem>(project),
+                };
+            });
+        }
+
+        // ------------------------------------------------------------------------ map/add_layer ----
+        public Task<object> AddLayerAsync(JsonElement body)
+        {
+            var mapName = BridgeBody.RequiredText(body, "map_name");
+            var dataPath = BridgeBody.RequiredText(body, "data_path");
+            var layerName = BridgeBody.OptionalText(body, "layer_name");
+            var visible = BridgeBody.Boolean(body, "visible", true);
+            var position = BridgeBody.TextChoice(body, "position", BridgeContract.LayerPositions, "top");
+            double? transparency = null;
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("transparency", out var transProp)
+                && transProp.ValueKind != JsonValueKind.Null)
+            {
+                var value = BridgeBody.Number(body, "transparency", 0.0);
+                if (value < 0.0 || value > 100.0)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "transparency must be a number in 0..100");
+                }
+                transparency = value;
+            }
+            var blendText = BridgeBody.OptionalText(body, "blend_mode");
+            string? blendMode = string.IsNullOrWhiteSpace(blendText)
+                ? null
+                : blendText!.Trim().ToLowerInvariant();
+            if (blendMode != null && blendMode != "normal" && blendMode != "multiply"
+                && blendMode != "screen" && blendMode != "overlay" && blendMode != "darken"
+                && blendMode != "lighten")
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "blend_mode must be one of normal, multiply, screen, overlay, darken, lighten");
+            }
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var item = project.GetItems<MapProjectItem>().FirstOrDefault(i => i.Name == mapName);
+                if (item == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.MapNotFound,
+                                              "Map '" + mapName + "' does not exist");
+                }
+                var map = item.GetMap();
+                if (map == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Map '" + mapName + "' could not be opened");
+                }
+                var finalName = string.IsNullOrWhiteSpace(layerName)
+                    ? (Path.GetFileName(dataPath) is { Length: > 0 } leaf ? leaf : dataPath)
+                    : layerName!;
+                Layer? layer;
+                var layerIndex = position == "bottom" ? -1 : 0;
+                try
+                {
+                    layer = LayerFactory.Instance.CreateLayer(DataUri(dataPath), map, layerIndex, finalName);
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.LayerCreateFailed,
+                                              "Layer could not be created from '" + dataPath + "': " + ex.Message);
+                }
+                if (layer == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.LayerCreateFailed,
+                                              "Layer could not be created from '" + dataPath + "'");
+                }
+                layer.SetName(finalName);
+                layer.SetVisibility(visible);
+                if ((transparency.HasValue || blendMode != null) && layer.GetDefinition() is CIMBaseLayer baseLayer)
+                {
+                    if (transparency.HasValue)
+                    {
+                        baseLayer.Transparency = transparency.Value;
+                    }
+                    if (blendMode != null)
+                    {
+                        baseLayer.BlendingMode = ParseBlendMode(blendMode);
+                    }
+                    layer.SetDefinition(baseLayer);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["map"] = mapName,
+                    ["layer"] = layer.Name,
+                    ["data_path"] = dataPath,
+                    ["visible"] = visible,
+                    ["layers"] = map.Layers.Select(DescribeLayer).ToList(),
+                };
+            });
+        }
+
+        // ---------------------------------------------------------------------- layout/create ----
+        /// <summary>
+        /// Creates a layout, either from the A3 page size or from an imported <c>.pagx</c> template
+        /// (<c>template_pagx</c>, 400 INVALID_REQUEST when the file does not exist).  The live layout
+        /// view is opened on the WPF UI thread so Pro never warns "Needs to run on the GUI thread".
+        /// </summary>
+        public Task<object> CreateLayoutAsync(JsonElement body)
+        {
+            var name = BridgeBody.RequiredText(body, "name");
+            var width = BridgeBody.PositiveNumber(body, "width_mm", 420.0);
+            var height = BridgeBody.PositiveNumber(body, "height_mm", 297.0);
+            var openView = BridgeBody.Boolean(body, "open_view", true);
+            var templateText = BridgeBody.OptionalText(body, "template_pagx");
+            var templatePath = string.IsNullOrWhiteSpace(templateText)
+                ? null
+                : Path.GetFullPath(templateText!.Trim());
+            if (templatePath != null && !File.Exists(templatePath))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "template_pagx does not exist: " + templatePath);
+            }
+            return QueuedTask.Run<object>(async () =>
+            {
+                var project = RequireProject();
+                var layout = templatePath != null
+                    ? CreateLayoutFromTemplate(project, templatePath)
+                    : LayoutFactory.Instance.CreateLayout(width, height, LinearUnit.Millimeters);
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError, "Layout could not be created");
+                }
+                layout.SetName(name);
+                if (openView)
+                {
+                    try
+                    {
+                        await OnUiThreadAsync(() => ProApp.Panes.CreateLayoutPaneAsync(layout));
+                    }
+                    catch (Exception ex)
+                    {
+                        BridgeLog.Error("layout pane could not be opened", ex);
+                    }
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["width_mm"] = width,
+                    ["height_mm"] = height,
+                    ["open_view"] = openView,
+                    ["template_pagx"] = templatePath,
+                    ["created"] = true,
+                    ["layouts"] = ItemNames<LayoutProjectItem>(project),
+                };
+            });
+        }
+
+        /// <summary>
+        /// Import a .pagx as a new layout item: ItemFactory creates the project item, AddItem imports it
+        /// into the project, then the new LayoutProjectItem is looked up by its physical path.
+        /// </summary>
+        private static Layout? CreateLayoutFromTemplate(Project project, string fullPath)
+        {
+            var existing = project.GetItems<LayoutProjectItem>().Select(item => item.Name).ToList();
+            Item? created;
+            try
+            {
+                created = ItemFactory.Instance.Create(fullPath, ItemFactory.ItemType.PathItem);
+            }
+            catch (Exception ex)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "template_pagx could not be read: " + ex.Message);
+            }
+            if (created == null)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "template_pagx could not be imported: " + fullPath);
+            }
+            IProjectItem? importedItem = null;
+            try
+            {
+                if (created is IProjectMultiItem multi)
+                {
+                    // An import may add more than one project item (a .pagx adds one layout).
+                    var results = project.ImportItem(multi)?.ToList();
+                    importedItem = results?.OfType<LayoutProjectItem>().FirstOrDefault()
+                                   ?? results?.FirstOrDefault();
+                }
+                else if (created is IProjectItem single)
+                {
+                    if (!project.AddItem(single))
+                    {
+                        throw new InvalidOperationException("the project refused the imported item");
+                    }
+                    importedItem = single;
+                }
+                else
+                {
+                    throw new InvalidOperationException("the .pagx item cannot be added to a project");
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "template_pagx could not be imported: " + ex.Message);
+            }
+            var items = project.GetItems<LayoutProjectItem>().ToList();
+            var imported = importedItem as LayoutProjectItem
+                           ?? items.FirstOrDefault(item => SamePath(item.Path, fullPath)
+                                                           || SamePath(item.PhysicalPath, fullPath))
+                           ?? items.FirstOrDefault(item => !existing.Contains(item.Name))
+                           ?? items.LastOrDefault();
+            return imported?.GetLayout();
+        }
+
+        private static bool SamePath(string? left, string right)
+        {
+            return !string.IsNullOrEmpty(left) && string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // ---------------------------------------------------------------------- layout/export ----
+        public Task<object> ExportLayoutAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            var outputPath = BridgeBody.RequiredText(body, "output_path");
+            var dpi = BridgeBody.PositiveNumber(body, "dpi", 300.0);
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var item = project.GetItems<LayoutProjectItem>().FirstOrDefault(i => i.Name == layoutName);
+                if (item == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + layoutName + "' does not exist");
+                }
+                var layout = item.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + layoutName + "' could not be opened");
+                }
+                var fullPath = Path.GetFullPath(outputPath);
+                var folder = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    Directory.CreateDirectory(folder);
+                }
+                var extension = Path.GetExtension(fullPath).ToLowerInvariant();
+                ExportFormat format = extension == ".pdf"
+                    ? new PDFFormat()
+                    : new PNGFormat();
+                format.OutputFileName = fullPath;
+                format.Resolution = (int)Math.Round(dpi);
+                try
+                {
+                    layout.Export(format);
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.ExportFailed,
+                                              "Export failed: " + ex.Message);
+                }
+                var info = new FileInfo(fullPath);
+                var bytes = info.Exists ? info.Length : 0L;
+                if (bytes == 0L)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.ExportFailed,
+                                              "Export produced no file at " + fullPath);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layoutName,
+                    ["output_path"] = outputPath,
+                    ["dpi"] = dpi,
+                    ["exported"] = true,
+                    ["bytes"] = bytes,
+                };
+            });
+        }
+
+        // ------------------------------------------------------------------------ project/save ----
+        public Task<object> SaveProjectAsync()
+        {
+            return OnUiThreadAsync(async () =>
+            {
+                var project = RequireProject();
+                try
+                {
+                    await project.SaveAsync();          // UI-thread call: avoids cross-thread WPF ownership error
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.ProjectFailed,
+                                              "Project could not be saved: " + ex.Message);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["saved"] = true,
+                    ["project_path"] = ProjectPath(project),
+                };
+            });
+        }
+
+        // --------------------------------------------------------------------------- arcpy/run ----
+        /// <summary>
+        /// Run one whitelisted geoprocessing tool.  The request only names the action and the values
+        /// of its declared parameters; the tool path is taken from <see cref="AllowedActions"/>, so no
+        /// script, command or arbitrary tool name can ever reach Pro.
+        /// </summary>
+        public Task<object> RunArcpyAsync(JsonElement body)
+        {
+            var action = BridgeBody.RequiredText(body, "action");
+            var parameters = BridgeBody.Object(body, "params");
+            if (!AllowedActions.TryGetValue(action, out var gp))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.UnsupportedAction,
+                                          "Unsupported action '" + action + "'; allowed: "
+                                          + string.Join(", ", AllowedActions.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase)));
+            }
+            var values = new List<string>();
+            foreach (var key in gp.Keys)
+            {
+                if (!parameters.TryGetProperty(key, out var value) || value.ValueKind == JsonValueKind.Null)
+                {
+                    continue;                                           // optional parameter left at its default
+                }
+                values.Add(ParameterText(key, value));
+            }
+            var captured = values.ToList();
+            return QueuedTask.Run<object>(async () =>
+            {
+                RequireProject();
+                IGPResult result;
+                try
+                {
+                    result = await Geoprocessing.ExecuteToolAsync(gp.Tool, captured);
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.GpFailed,
+                                              "Geoprocessing tool " + gp.Tool + " could not run: " + ex.Message);
+                }
+                var messages = result.Messages?.Select(m => m.Text).ToList() ?? new List<string>();
+                var status = result.IsFailed ? "error" : "ok";
+                return new Dictionary<string, object?>
+                {
+                    ["action"] = action,
+                    ["params"] = parameters.Clone(),
+                    ["result"] = new Dictionary<string, object?>
+                    {
+                        ["action"] = action,
+                        ["status"] = status,
+                        ["tool"] = gp.Tool,
+                        ["return_value"] = result.ReturnValue,
+                        ["values"] = result.Values?.ToList() ?? new List<string>(),
+                        ["error_code"] = result.ErrorCode,
+                        ["messages"] = messages,
+                    },
+                };
+            });
+        }
+
+        // ------------------------------------------------------------------------ layer/style ----
+        /// <summary>
+        /// Applies a classified, unique-value or hollow-outline style to a layer with the native Pro
+        /// CIM (<c>Layer.GetDefinition</c> / <c>SetDefinition</c>).  The request is validated before
+        /// the Pro thread is entered; the layer itself must exist (404 LAYER_NOT_FOUND).
+        /// </summary>
+        public Task<object> StyleLayerAsync(JsonElement body)
+        {
+            var mapName = BridgeBody.RequiredText(body, "map_name");
+            var layerName = BridgeBody.RequiredText(body, "layer_name");
+            var styleKind = BridgeBody.RequiredText(body, "style_kind").ToLowerInvariant();
+            if (Array.IndexOf(BridgeContract.StyleKinds, styleKind) < 0)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "style_kind must be one of " + string.Join(", ", BridgeContract.StyleKinds));
+            }
+            var transparency = BridgeBody.Number(body, "transparency", 0.0);
+            if (transparency < 0.0 || transparency > 100.0)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "transparency must be a number in 0..100");
+            }
+            var resamplingText = BridgeBody.OptionalText(body, "resampling");
+            string? resampling = string.IsNullOrWhiteSpace(resamplingText)
+                ? null
+                : resamplingText!.Trim().ToLowerInvariant();
+            if (resampling != null && Array.IndexOf(BridgeContract.ResamplingModes, resampling) < 0)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "resampling must be one of " + string.Join(", ", BridgeContract.ResamplingModes));
+            }
+            var blendText = BridgeBody.OptionalText(body, "blend_mode");
+            string? blendMode = string.IsNullOrWhiteSpace(blendText)
+                ? null
+                : blendText!.Trim().ToLowerInvariant();
+            if (blendMode != null && blendMode != "normal" && blendMode != "multiply"
+                && blendMode != "screen" && blendMode != "overlay" && blendMode != "darken"
+                && blendMode != "lighten")
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "blend_mode must be one of normal, multiply, screen, overlay, darken, lighten");
+            }
+            List<double>? breaks = null;
+            List<string>? labels = null;
+            List<int[]>? colors = null;
+            List<BridgeBody.UniqueValueEntry>? uniqueValues = null;
+            string? field = null;
+            var outline = new[] { 25, 25, 25 };
+            var outlineWidth = 1.2;
+            int[]? fillRgb = null;
+            var fillAlpha = 100.0;
+            string? labelField = null;
+            var labelFont = "SimSun";
+            var labelSizePt = 9.5;
+            var markerStyle = "circle";
+            var sizePt = 7.0;
+            List<double>? dashPattern = null;
+            List<double>? lineWidths = null;
+            var classes = 1;
+
+            // Optional shared vector labeling / outline controls
+            if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated" or "point_symbol" or "line_symbol")
+            {
+                outline = BridgeBody.Rgb(body, "outline_rgb", new[] { 25, 25, 25 });
+                outlineWidth = BridgeBody.PositiveNumber(body, "outline_width_pt", styleKind == "polygon_unique" || styleKind == "polygon_graduated" ? 0.5 : 1.2);
+                if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("fill_rgb", out var fillProp)
+                    && fillProp.ValueKind != JsonValueKind.Null)
+                {
+                    fillRgb = BridgeBody.Rgb(body, "fill_rgb", new[] { 215, 38, 38 });
+                }
+                fillAlpha = BridgeBody.Number(body, "fill_alpha", 100.0);
+                if (fillAlpha < 0.0 || fillAlpha > 100.0)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "fill_alpha must be a number in 0..100");
+                }
+                var labelFieldRaw = BridgeBody.OptionalText(body, "label_field");
+                labelField = string.IsNullOrWhiteSpace(labelFieldRaw) ? null : labelFieldRaw!.Trim();
+                var labelFontRaw = BridgeBody.OptionalText(body, "label_font");
+                if (!string.IsNullOrWhiteSpace(labelFontRaw))
+                {
+                    labelFont = labelFontRaw!.Trim();
+                }
+                labelSizePt = BridgeBody.PositiveNumber(body, "label_size_pt", 9.5);
+            }
+
+            switch (styleKind)
+            {
+                case "raster_classify":
+                    breaks = BridgeBody.NumberArray(body, "breaks", true, 2);
+                    for (var index = 1; index < breaks.Count; index++)
+                    {
+                        if (!(breaks[index] > breaks[index - 1]))
+                        {
+                            throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                      "breaks must be strictly increasing");
+                        }
+                    }
+                    colors = BridgeBody.RgbArray(body, "colors", breaks.Count - 1);
+                    labels = BridgeBody.OptionalTextArray(body, "labels");
+                    if (labels != null && labels.Count != breaks.Count - 1)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "labels must hold " + (breaks.Count - 1) + " labels");
+                    }
+                    labels ??= DefaultLabels(breaks);
+                    classes = breaks.Count - 1;
+                    break;
+                case "raster_unique":
+                    uniqueValues = BridgeBody.UniqueValues(body, "unique_values");
+                    classes = uniqueValues.Count;
+                    break;
+                case "polygon_unique":
+                    field = BridgeBody.RequiredText(body, "field");
+                    uniqueValues = BridgeBody.UniqueValues(body, "unique_values");
+                    classes = uniqueValues.Count;
+                    break;
+                case "polygon_graduated":
+                    field = BridgeBody.RequiredText(body, "field");
+                    breaks = BridgeBody.NumberArray(body, "breaks", true, 2);
+                    for (var index = 1; index < breaks.Count; index++)
+                    {
+                        if (!(breaks[index] > breaks[index - 1]))
+                        {
+                            throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                      "breaks must be strictly increasing");
+                        }
+                    }
+                    colors = BridgeBody.RgbArray(body, "colors", breaks.Count - 1);
+                    labels = BridgeBody.OptionalTextArray(body, "labels");
+                    if (labels != null && labels.Count != breaks.Count - 1)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "labels must hold " + (breaks.Count - 1) + " labels");
+                    }
+                    labels ??= DefaultLabels(breaks);
+                    classes = breaks.Count - 1;
+                    break;
+                case "point_symbol":
+                    markerStyle = (BridgeBody.OptionalText(body, "marker_style") ?? "circle").Trim().ToLowerInvariant();
+                    sizePt = BridgeBody.PositiveNumber(body, "size_pt", 7.0);
+                    field = BridgeBody.OptionalText(body, "field");
+                    if (!string.IsNullOrWhiteSpace(field))
+                    {
+                        field = field!.Trim();
+                        uniqueValues = BridgeBody.UniqueValues(body, "unique_values");
+                        classes = uniqueValues.Count;
+                    }
+                    break;
+                case "line_symbol":
+                    var dash = BridgeBody.NumberArray(body, "dash_pattern", false);
+                    if (dash.Count > 0) dashPattern = dash;
+                    field = BridgeBody.OptionalText(body, "field");
+                    if (!string.IsNullOrWhiteSpace(field))
+                    {
+                        field = field!.Trim();
+                        breaks = BridgeBody.NumberArray(body, "breaks", true, 2);
+                        colors = BridgeBody.RgbArray(body, "colors", breaks.Count - 1);
+                        labels = BridgeBody.OptionalTextArray(body, "labels") ?? DefaultLabels(breaks);
+                        var widths = BridgeBody.NumberArray(body, "line_widths", false);
+                        if (widths.Count == breaks.Count - 1) lineWidths = widths;
+                        classes = breaks.Count - 1;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            var payloadBreaks = breaks;
+            var payloadLabels = labels;
+            var payloadColors = colors;
+            var payloadUnique = uniqueValues;
+            var payloadField = field;
+            var payloadOutline = outline;
+            var payloadWidth = outlineWidth;
+            var payloadFill = fillRgb;
+            var payloadFillAlpha = fillAlpha;
+            var payloadLabelField = labelField;
+            var payloadLabelFont = labelFont;
+            var payloadLabelSize = labelSizePt;
+            var payloadMarkerStyle = markerStyle;
+            var payloadSizePt = sizePt;
+            var payloadDash = dashPattern;
+            var payloadLineWidths = lineWidths;
+            var payloadClasses = classes;
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var map = RequireMap(project, mapName);
+                var layer = map.GetLayersAsFlattenedList()
+                    .FirstOrDefault(item => string.Equals(item.Name, layerName, StringComparison.Ordinal));
+                if (layer == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayerNotFound,
+                                              "Layer '" + layerName + "' does not exist in map '" + mapName + "'");
+                }
+                try
+                {
+                    ApplyLayerStyle(layer, styleKind, payloadField, payloadBreaks, payloadLabels, payloadColors,
+                                    payloadUnique, payloadOutline, payloadWidth, payloadFill, payloadFillAlpha,
+                                    payloadLabelField, payloadLabelFont, payloadLabelSize, payloadMarkerStyle,
+                                    payloadSizePt, payloadDash, payloadLineWidths, transparency, resampling, blendMode);
+                }
+                catch (BridgeException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.StyleFailed,
+                                              "The layer could not be styled: " + ex.Message);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["map"] = map.Name,
+                    ["layer"] = layer.Name,
+                    ["style_kind"] = styleKind,
+                    ["classes"] = payloadClasses,
+                    ["styled"] = true,
+                };
+            });
+        }
+
+        // ----------------------------------------------------------- layout/assemble_academic ----
+        /// <summary>
+        /// Builds the native academic layout on an existing layout: neatlines, map frame with camera
+        /// and graticule, title, notes, legend, scale bar, north arrow and an optional locator map.
+        /// Every decoration is guarded separately; failures land in the result's warnings.
+        /// </summary>
+        public Task<object> AssembleAcademicLayoutAsync(JsonElement body)
+        {
+            var options = AcademicLayoutOptions.Parse(body);
+            return QueuedTask.Run<object>(async () =>
+            {
+                var project = RequireProject();
+                var layoutItem = project.GetItems<LayoutProjectItem>().FirstOrDefault(i => i.Name == options.LayoutName);
+                if (layoutItem == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + options.LayoutName + "' does not exist");
+                }
+                var layout = layoutItem.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + options.LayoutName + "' could not be opened");
+                }
+                var map = RequireMap(project, options.MapName);
+                Map? locator = null;
+                if (!string.IsNullOrWhiteSpace(options.LocatorMapName))
+                {
+                    var locatorItem = project.GetItems<MapProjectItem>()
+                        .FirstOrDefault(i => i.Name == options.LocatorMapName);
+                    locator = locatorItem?.GetMap();
+                }
+                var result = AcademicLayoutBuilder.Assemble(layout, map, locator, options);
+                if (locator == null && !string.IsNullOrWhiteSpace(options.LocatorMapName))
+                {
+                    result.Warnings.Add("locator_map: map '" + options.LocatorMapName + "' does not exist");
+                }
+                if (options.OpenView)
+                {
+                    try
+                    {
+                        await OnUiThreadAsync(() => ProApp.Panes.CreateLayoutPaneAsync(layout));
+                    }
+                    catch (Exception ex)
+                    {
+                        result.Warnings.Add("open_view: " + ex.Message);
+                    }
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["map"] = map.Name,
+                    ["map_frame"] = result.MapFrameName,
+                    ["elements_created"] = result.Created,
+                    ["warnings"] = result.Warnings,
+                    ["assembled"] = true,
+                };
+            });
+        }
+
+        // ------------------------------------------------------------- layout/save_template ----
+        /// <summary>
+        /// Save a layout as an ArcGIS Pro <c>.pagx</c> template with the native
+        /// <c>Layout.SaveAsFile(path, overwrite: true)</c>.  Returns the real file size; a missing layout
+        /// is a 404, a write failure or a zero-byte file a 500 EXPORT_FAILED.
+        /// </summary>
+        public Task<object> SaveLayoutTemplateAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            var outputPath = BridgeBody.RequiredText(body, "output_path");
+            var fullPath = Path.GetFullPath(outputPath);
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var item = project.GetItems<LayoutProjectItem>().FirstOrDefault(i => i.Name == layoutName);
+                if (item == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + layoutName + "' does not exist");
+                }
+                var layout = item.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + layoutName + "' could not be opened");
+                }
+                var folder = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    Directory.CreateDirectory(folder);
+                }
+                try
+                {
+                    layout.SaveAsFile(fullPath, true);
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.ExportFailed,
+                                              "The layout template could not be saved: " + ex.Message);
+                }
+                // SaveAsFile appends ".pagx" when the requested name has no such suffix.
+                if (!File.Exists(fullPath) && File.Exists(fullPath + ".pagx"))
+                {
+                    fullPath += ".pagx";
+                }
+                var info = new FileInfo(fullPath);
+                var bytes = info.Exists ? info.Length : 0L;
+                if (bytes == 0L)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.ExportFailed,
+                                              "Saving the layout template produced no file at " + fullPath);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layoutName,
+                    ["output_path"] = fullPath,
+                    ["saved"] = true,
+                    ["bytes"] = bytes,
+                };
+            });
+        }
+
+        // --------------------------------------------------------- layout/assemble_multipanel ----
+        public Task<object> AssembleMultipanelLayoutAsync(JsonElement body)
+        {
+            var options = MultipanelLayoutOptions.Parse(body);
+            return QueuedTask.Run<object>(async () =>
+            {
+                var project = RequireProject();
+                var layoutItem = project.GetItems<LayoutProjectItem>()
+                    .FirstOrDefault(item => item.Name == options.LayoutName);
+                if (layoutItem == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + options.LayoutName + "' does not exist");
+                }
+                var layout = layoutItem.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + options.LayoutName + "' could not be opened");
+                }
+                var maps = new Dictionary<string, Map>(StringComparer.Ordinal);
+                foreach (var item in project.GetItems<MapProjectItem>())
+                {
+                    var m = item.GetMap();
+                    if (m != null)
+                    {
+                        maps[item.Name] = m;
+                    }
+                }
+                AcademicLayoutResult assembled;
+                try
+                {
+                    assembled = MultipanelLayoutBuilder.Assemble(layout, maps, options);
+                }
+                catch (BridgeException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.LayoutAssembleFailed,
+                                              "The multipanel layout could not be assembled: " + ex.Message);
+                }
+                if (options.OpenView)
+                {
+                    try
+                    {
+                        await OnUiThreadAsync(() => ProApp.Panes.CreateLayoutPaneAsync(layout));
+                    }
+                    catch (Exception ex)
+                    {
+                        assembled.Warnings.Add("open_view: " + ex.Message);
+                    }
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["panels"] = options.Panels.Count,
+                    ["map_frame"] = assembled.MapFrameName,
+                    ["elements_created"] = assembled.Created,
+                    ["warnings"] = assembled.Warnings,
+                    ["assembled"] = true,
+                };
+            });
+        }
+
+        // ------------------------------------------------------------------ style helpers ----
+        private static void ApplyLayerStyle(Layer layer, string styleKind, string? field, List<double>? breaks,
+                                            List<string>? labels, List<int[]>? colors,
+                                            List<BridgeBody.UniqueValueEntry>? uniqueValues, int[] outline,
+                                            double outlineWidth, int[]? fillRgb, double fillAlpha,
+                                            string? labelField, string labelFont, double labelSizePt,
+                                            string markerStyle, double sizePt, List<double>? dashPattern,
+                                            List<double>? lineWidths, double transparency, string? resampling,
+                                            string? blendMode)
+        {
+            if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated" or "point_symbol" or "line_symbol")
+            {
+                if (layer is not FeatureLayer)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              styleKind + " needs a feature layer");
+                }
+                if (layer.GetDefinition() is not CIMFeatureLayer definition)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "the layer has no feature layer definition");
+                }
+                if (styleKind == "polygon_outline")
+                {
+                    var fillColor = fillRgb != null
+                        ? new CIMRGBColor { Values = new[] { (double)fillRgb[0], fillRgb[1], fillRgb[2], fillAlpha } }
+                        : new CIMRGBColor { Values = new[] { 0.0, 0.0, 0.0, 0.0 } };
+                    var symbol = BuildPolygonSymbol(fillColor, outline, outlineWidth);
+                    definition.Renderer = new CIMSimpleRenderer { Symbol = symbol.MakeSymbolReference(), Label = layer.Name };
+                }
+                else if (styleKind == "polygon_unique")
+                {
+                    var uvClasses = new CIMUniqueValueClass[uniqueValues!.Count];
+                    for (var i = 0; i < uvClasses.Length; i++)
+                    {
+                        var entry = uniqueValues[i];
+                        var sym = BuildPolygonSymbol(RgbColor(entry.Rgb, fillAlpha), outline, outlineWidth);
+                        uvClasses[i] = new CIMUniqueValueClass
+                        {
+                            Values = new[] { new CIMUniqueValue { FieldValues = new[] { entry.Code } } },
+                            Label = entry.Label,
+                            Symbol = sym.MakeSymbolReference(),
+                            Visible = true,
+                            Editable = true,
+                        };
+                    }
+                    definition.Renderer = new CIMUniqueValueRenderer
+                    {
+                        Fields = new[] { field! },
+                        UseDefaultSymbol = false,
+                        Groups = new[] { new CIMUniqueValueGroup { Classes = uvClasses } },
+                    };
+                }
+                else if (styleKind == "polygon_graduated")
+                {
+                    var cbClasses = new CIMClassBreak[colors!.Count];
+                    for (var i = 0; i < cbClasses.Length; i++)
+                    {
+                        var sym = BuildPolygonSymbol(RgbColor(colors[i], fillAlpha), outline, outlineWidth);
+                        cbClasses[i] = new CIMClassBreak
+                        {
+                            UpperBound = breaks![i + 1],
+                            Label = labels![i],
+                            Symbol = sym.MakeSymbolReference(),
+                        };
+                    }
+                    definition.Renderer = new CIMClassBreaksRenderer
+                    {
+                        Field = field!,
+                        ClassificationMethod = ClassificationMethod.Manual,
+                        MinimumBreak = breaks![0],
+                        ShowInAscendingOrder = true,
+                        Breaks = cbClasses,
+                    };
+                }
+                else if (styleKind == "point_symbol")
+                {
+                    if (!string.IsNullOrWhiteSpace(field) && uniqueValues != null)
+                    {
+                        var uvClasses = new CIMUniqueValueClass[uniqueValues.Count];
+                        for (var i = 0; i < uvClasses.Length; i++)
+                        {
+                            var entry = uniqueValues[i];
+                            var sym = BuildPointSymbol(markerStyle, entry.Rgb, outline, sizePt);
+                            uvClasses[i] = new CIMUniqueValueClass
+                            {
+                                Values = new[] { new CIMUniqueValue { FieldValues = new[] { entry.Code } } },
+                                Label = entry.Label,
+                                Symbol = sym.MakeSymbolReference(),
+                                Visible = true,
+                                Editable = true,
+                            };
+                        }
+                        definition.Renderer = new CIMUniqueValueRenderer
+                        {
+                            Fields = new[] { field! },
+                            UseDefaultSymbol = false,
+                            Groups = new[] { new CIMUniqueValueGroup { Classes = uvClasses } },
+                        };
+                    }
+                    else
+                    {
+                        var sym = BuildPointSymbol(markerStyle, fillRgb ?? new[] { 200, 30, 30 }, outline, sizePt);
+                        definition.Renderer = new CIMSimpleRenderer { Symbol = sym.MakeSymbolReference(), Label = layer.Name };
+                    }
+                }
+                else if (styleKind == "line_symbol")
+                {
+                    if (!string.IsNullOrWhiteSpace(field) && breaks != null && colors != null)
+                    {
+                        var cbClasses = new CIMClassBreak[colors.Count];
+                        for (var i = 0; i < cbClasses.Length; i++)
+                        {
+                            var w = lineWidths != null && i < lineWidths.Count ? lineWidths[i] : outlineWidth + i * 0.45;
+                            var sym = BuildLineSymbol(colors[i], w, dashPattern);
+                            cbClasses[i] = new CIMClassBreak
+                            {
+                                UpperBound = breaks[i + 1],
+                                Label = labels![i],
+                                Symbol = sym.MakeSymbolReference(),
+                            };
+                        }
+                        definition.Renderer = new CIMClassBreaksRenderer
+                        {
+                            Field = field!,
+                            ClassificationMethod = ClassificationMethod.Manual,
+                            MinimumBreak = breaks[0],
+                            ShowInAscendingOrder = true,
+                            Breaks = cbClasses,
+                        };
+                    }
+                    else
+                    {
+                        var sym = BuildLineSymbol(outline, outlineWidth, dashPattern);
+                        definition.Renderer = new CIMSimpleRenderer { Symbol = sym.MakeSymbolReference(), Label = layer.Name };
+                    }
+                }
+                definition.Transparency = transparency;
+                if (blendMode != null)
+                {
+                    definition.BlendingMode = ParseBlendMode(blendMode);
+                }
+                if (!string.IsNullOrWhiteSpace(labelField))
+                {
+                    ApplyVectorLabels(definition, labelField!, labelFont, labelSizePt, styleKind == "point_symbol");
+                }
+                layer.SetDefinition(definition);
+                return;
+            }
+            if (layer is not RasterLayer)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          styleKind + " needs a raster layer");
+            }
+            if (layer.GetDefinition() is not CIMRasterLayer raster)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "the layer has no raster layer definition");
+            }
+            CIMRasterColorizer colorizer;
+            if (styleKind == "raster_classify")
+            {
+                var classBreaks = new CIMRasterClassBreak[colors!.Count];
+                for (var index = 0; index < classBreaks.Length; index++)
+                {
+                    classBreaks[index] = new CIMRasterClassBreak
+                    {
+                        UpperBound = breaks![index + 1],
+                        Label = labels![index],
+                        Color = RgbColor(colors[index]),
+                    };
+                }
+                colorizer = new CIMRasterClassifyColorizer
+                {
+                    Field = "Value",
+                    ClassificationMethod = ClassificationMethod.Manual,
+                    MinimumBreak = breaks![0],
+                    ClassBreaks = classBreaks,
+                    ShowInAscendingOrder = true,
+                };
+            }
+            else
+            {
+                var classes = new CIMRasterUniqueValueClass[uniqueValues!.Count];
+                for (var index = 0; index < classes.Length; index++)
+                {
+                    classes[index] = new CIMRasterUniqueValueClass
+                    {
+                        Values = new[] { uniqueValues[index].Code },
+                        Label = uniqueValues[index].Label,
+                        Color = RgbColor(uniqueValues[index].Rgb),
+                        Visible = true,
+                        Editable = true,
+                    };
+                }
+                colorizer = new CIMRasterUniqueValueColorizer
+                {
+                    FieldName = "Value",
+                    Groups = new[] { new CIMRasterUniqueValueGroup { Classes = classes } },
+                };
+            }
+            if (resampling != null)
+            {
+                colorizer.ResamplingType = resampling switch
+                {
+                    "nearest" => RasterResamplingType.NearestNeighbor,
+                    "cubic" => RasterResamplingType.CubicConvolution,
+                    _ => RasterResamplingType.BilinearInterpolation,
+                };
+            }
+            raster.Colorizer = colorizer;
+            raster.Transparency = transparency;
+            if (blendMode != null)
+            {
+                raster.BlendingMode = ParseBlendMode(blendMode);
+            }
+            layer.SetDefinition(raster);
+        }
+
+        private static BlendingMode ParseBlendMode(string mode)
+        {
+            return mode switch
+            {
+                "multiply" => BlendingMode.Multiply,
+                "screen" => BlendingMode.Screen,
+                "overlay" => BlendingMode.Overlay,
+                "darken" => BlendingMode.Darken,
+                "lighten" => BlendingMode.Lighten,
+                _ => BlendingMode.None,
+            };
+        }
+
+        private static CIMRGBColor RgbColor(int[] rgb, double alpha = 100.0)
+        {
+            return new CIMRGBColor { Values = new[] { (double)rgb[0], rgb[1], rgb[2], alpha } };
+        }
+
+        private static CIMPolygonSymbol BuildPolygonSymbol(CIMColor fillColor, int[] outline, double outlineWidth)
+        {
+            return new CIMPolygonSymbol
+            {
+                SymbolLayers = new CIMSymbolLayer[]
+                {
+                    new CIMSolidFill { Color = fillColor, Enable = true },
+                    new CIMSolidStroke { Color = RgbColor(outline), Width = outlineWidth, Enable = true },
+                },
+            };
+        }
+
+        private static CIMLineSymbol BuildLineSymbol(int[] rgb, double widthPt, List<double>? dashPattern)
+        {
+            var stroke = new CIMSolidStroke { Color = RgbColor(rgb), Width = widthPt, Enable = true };
+            if (dashPattern is { Count: > 0 })
+            {
+                stroke.Effects = new CIMGeometricEffect[]
+                {
+                    new CIMGeometricEffectDashes { DashTemplate = dashPattern.ToArray() },
+                };
+            }
+            return new CIMLineSymbol { SymbolLayers = new CIMSymbolLayer[] { stroke } };
+        }
+
+        private static CIMPointSymbol BuildPointSymbol(string markerStyle, int[] fillRgb, int[] outlineRgb, double sizePt)
+        {
+            if (markerStyle == "city_seat")
+            {
+                // Double-ring city seat symbol: white outer halo ring + dark stroke + crimson/dark inner dot
+                var outer = SymbolFactory.Instance.ConstructPointSymbol(RgbColor(new[] { 255, 255, 255 }), sizePt + 3.0, SimpleMarkerStyle.Circle);
+                var ring = SymbolFactory.Instance.ConstructPointSymbol(RgbColor(outlineRgb), sizePt + 1.8, SimpleMarkerStyle.Circle);
+                var inner = SymbolFactory.Instance.ConstructPointSymbol(RgbColor(fillRgb), Math.Max(2.5, sizePt * 0.55), SimpleMarkerStyle.Circle);
+                var layers = new List<CIMSymbolLayer>();
+                if (outer.SymbolLayers != null) layers.AddRange(outer.SymbolLayers);
+                if (ring.SymbolLayers != null) layers.AddRange(ring.SymbolLayers);
+                if (inner.SymbolLayers != null) layers.AddRange(inner.SymbolLayers);
+                return new CIMPointSymbol { SymbolLayers = layers.ToArray() };
+            }
+            var simpleStyle = markerStyle switch
+            {
+                "square" => SimpleMarkerStyle.Square,
+                "triangle" => SimpleMarkerStyle.Triangle,
+                "diamond" => SimpleMarkerStyle.Diamond,
+                "star" => SimpleMarkerStyle.Star,
+                _ => SimpleMarkerStyle.Circle,
+            };
+            return SymbolFactory.Instance.ConstructPointSymbol(RgbColor(fillRgb), sizePt, simpleStyle);
+        }
+
+        private static void ApplyVectorLabels(CIMFeatureLayer definition, string labelField, string labelFont,
+                                              double labelSizePt, bool isPoint)
+        {
+            var escaped = labelField.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            var haloSymbol = new CIMPolygonSymbol
+            {
+                SymbolLayers = new CIMSymbolLayer[]
+                {
+                    new CIMSolidFill { Color = new CIMRGBColor { Values = new[] { 255.0, 255.0, 255.0, 92.0 } }, Enable = true },
+                },
+            };
+            var textSymbol = SymbolFactory.Instance.ConstructTextSymbol(
+                new CIMRGBColor { Values = new[] { 18.0, 18.0, 18.0, 100.0 } },
+                labelSizePt, labelFont, "Regular");
+            textSymbol.HaloSize = 1.6;
+            textSymbol.HaloSymbol = haloSymbol;
+            var labelClass = new CIMLabelClass
+            {
+                Name = "Default",
+                Visibility = true,
+                ExpressionEngine = LabelExpressionEngine.Arcade,
+                Expression = "$feature[\"" + escaped + "\"]",
+                TextSymbol = textSymbol.MakeSymbolReference(),
+                StandardLabelPlacementProperties = new CIMStandardLabelPlacementProperties
+                {
+                    FeatureType = isPoint ? LabelFeatureType.Point : LabelFeatureType.Polygon,
+                    PolygonPlacementMethod = StandardPolygonPlacementMethod.AlwaysHorizontal,
+                },
+                MaplexLabelPlacementProperties = new CIMMaplexLabelPlacementProperties
+                {
+                    FeatureType = isPoint ? LabelFeatureType.Point : LabelFeatureType.Polygon,
+                    PolygonPlacementMethod = MaplexPolygonPlacementMethod.HorizontalInPolygon,
+                },
+            };
+            definition.LabelClasses = new[] { labelClass };
+            definition.LabelVisibility = true;
+        }
+
+        private static List<string> DefaultLabels(List<double> breaks)
+        {
+            var labels = new List<string>();
+            for (var index = 0; index + 1 < breaks.Count; index++)
+            {
+                labels.Add(FormatBreak(breaks[index]) + "\u2013" + FormatBreak(breaks[index + 1]));
+            }
+            return labels;
+        }
+
+        private static string FormatBreak(double value)
+        {
+            return Math.Abs(value) < 1e15 && value == Math.Floor(value)
+                ? ((long)value).ToString(CultureInfo.InvariantCulture)
+                : value.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+
+        private static Map RequireMap(Project project, string mapName)
+        {
+            var item = project.GetItems<MapProjectItem>().FirstOrDefault(i => i.Name == mapName);
+            if (item == null)
+            {
+                throw new BridgeException(404, BridgeContract.Codes.MapNotFound,
+                                          "Map '" + mapName + "' does not exist");
+            }
+            var map = item.GetMap();
+            if (map == null)
+            {
+                throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                          "Map '" + mapName + "' could not be opened");
+            }
+            return map;
+        }
+
+        private static string ParameterText(string key, JsonElement value)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String:
+                    return value.GetString() ?? string.Empty;
+                case JsonValueKind.Number:
+                    return value.GetDouble().ToString("R", CultureInfo.InvariantCulture);
+                case JsonValueKind.True:
+                    return "true";
+                case JsonValueKind.False:
+                    return "false";
+                default:
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "params." + key + " must be a string, number or boolean");
+            }
+        }
+
+        // ------------------------------------------------------------------------------ helpers ----
+        private static Project RequireProject()
+        {
+            var project = Project.Current;
+            if (project == null)
+            {
+                throw new BridgeException(409, BridgeContract.Codes.NoOpenProject,
+                                          "ArcGIS Pro is running but no project is open");
+            }
+            return project;
+        }
+
+        private static string? ProjectPath(Project? project)
+        {
+            var path = project?.Path;
+            return string.IsNullOrEmpty(path) ? null : path;
+        }
+
+        private static List<string> ItemNames<T>(Project project) where T : ArcGIS.Desktop.Core.Item
+        {
+            return project.GetItems<T>().Select(item => item.Name).ToList();
+        }
+
+        private static Dictionary<string, object?> DescribeLayer(Layer layer)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["name"] = layer.Name,
+                ["data_path"] = layer.URI,
+                ["visible"] = layer.IsVisible,
+            };
+        }
+
+        /// <summary>
+        /// Runs <paramref name="action"/> on the Pro UI thread and completes with its result.
+        /// <c>Project.OpenAsync</c> / <c>Project.CreateAsync</c> belong on the UI thread: called from
+        /// inside <c>QueuedTask.Run</c> they can deadlock or raise <c>CalledOnWrongThreadException</c>.
+        /// </summary>
+        private static Task<object> OnUiThreadAsync(Func<Task<object>> action)
+        {
+            var application = ProApp.Current;
+            if (application == null)
+            {
+                throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                          "The ArcGIS Pro UI thread is not available");
+            }
+            return application.Dispatcher.InvokeAsync(action).Task.Unwrap();
+        }
+
+        /// <summary>
+        /// Runs a UI-only action (creating a map or layout pane, for instance) on the Pro WPF UI thread.
+        /// Calling <c>ProApp.Panes.CreateMapPaneAsync</c> from the Main CIM Thread makes Pro log
+        /// "Needs to run on the GUI thread"; dispatching through the Dispatcher removes that warning.
+        /// </summary>
+        private static async Task OnUiThreadAsync(Func<Task> action)
+        {
+            var application = ProApp.Current;
+            if (application == null)
+            {
+                throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                          "The ArcGIS Pro UI thread is not available");
+            }
+            await application.Dispatcher.InvokeAsync(action).Task.Unwrap();
+        }
+
+        /// <summary>
+        /// URI of a layer data source.  http, https and file URIs are used as given.  Anything else is a
+        /// path (<c>C:\data\a.shp</c> or relative such as <c>.\data\a.shp</c>) and is made absolute
+        /// first, because <c>new Uri()</c> rejects relative paths.
+        /// </summary>
+        internal static Uri DataUri(string dataPath)
+        {
+            if (Uri.TryCreate(dataPath, UriKind.Absolute, out var absolute))
+            {
+                if (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps)
+                {
+                    return absolute;
+                }
+                if (absolute.Scheme == Uri.UriSchemeFile)
+                {
+                    // Normalize forward slashes (e.g. "D:/data/a.tif") to Windows backslashes so
+                    // ArcGIS Pro LayerFactory.CreateLayer recognizes local raster/vector paths.
+                    return new Uri(Path.GetFullPath(absolute.LocalPath));
+                }
+            }
+            return new Uri(Path.GetFullPath(dataPath));
+        }
+
+        /// <summary>Caption of the active pane, read on the UI thread with a short timeout.</summary>
+        private static string? ActiveViewCaption()
+        {
+            try
+            {
+                var application = ProApp.Current;
+                if (application == null)
+                {
+                    return null;
+                }
+                var operation = application.Dispatcher.InvokeAsync(new Func<string?>(() => ProApp.Panes.ActivePane?.Caption));
+                return operation.Task.Wait(PaneTimeout) ? operation.Task.Result : null;
+            }
+            catch (Exception ex)
+            {
+                BridgeLog.Error("active view could not be read", ex);
+                return null;
+            }
+        }
+
+        /// <summary>File version of the running ArcGISPro.exe (the add-in host), e.g. 3.7.0.1901.</summary>
+        internal static string ProVersion
+        {
+            get
+            {
+                if (_proVersion != null)
+                {
+                    return _proVersion;
+                }
+                var version = "unknown";
+                try
+                {
+                    var host = Process.GetCurrentProcess().MainModule;
+                    var fileVersion = host?.FileVersionInfo.ProductVersion;
+                    if (!string.IsNullOrWhiteSpace(fileVersion))
+                    {
+                        version = fileVersion.Trim();
+                    }
+                    else
+                    {
+                        var entryVersion = Assembly.GetEntryAssembly()?.GetName().Version;
+                        if (entryVersion != null && entryVersion.Major > 0)
+                        {
+                            version = entryVersion.ToString(3);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    BridgeLog.Error("Pro version could not be read", ex);
+                }
+                _proVersion = version;
+                return version;
+            }
+        }
+    }
+}

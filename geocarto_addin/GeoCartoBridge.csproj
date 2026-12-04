@@ -1,0 +1,86 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- GeoCarto HTTP Bridge: a loopback HTTP server hosted inside ArcGIS Pro.  It references only the
+       official ArcGIS Pro SDK assemblies that ship with the installed Pro (never copied) and uses
+       no NuGet package at all.  $(ProDir) comes from the registry (HKLM\SOFTWARE\ESRI\ArcGISPro,
+       InstallDir); the standard installation folder is only the fallback. -->
+
+  <PropertyGroup>
+    <!-- ArcGIS Pro installation folder (with trailing backslash). -->
+    <ProDir Condition="'$(ProDir)' == ''">$([MSBuild]::GetRegistryValueFromView('HKEY_LOCAL_MACHINE\SOFTWARE\ESRI\ArcGISPro', 'InstallDir', null, RegistryView.Registry64))</ProDir>
+    <ProDir Condition="'$(ProDir)' == ''">C:\Program Files\ArcGIS\Pro\</ProDir>
+    <!-- The same folder, always with a trailing backslash, whether it was given with or without one. -->
+    <ProRoot Condition="HasTrailingSlash('$(ProDir)')">$(ProDir)</ProRoot>
+    <ProRoot Condition="'$(ProRoot)' == ''">$(ProDir)\</ProRoot>
+
+    <!-- Default target framework (ArcGIS Pro 3.3 - 3.5 run on .NET 8).  ArcGIS Pro 3.7 runs on .NET 10
+         and its SDK assemblies reference System.Runtime 10.0, which the C# compiler refuses from an
+         older framework (CS1705).  build_addin.ps1 therefore reads Pro's own
+         ArcGISPro.runtimeconfig.json and passes the matching -p:ProTargetFramework=net10.0-windows;
+         the CheckProFramework target below turns a mismatch into one clear message. -->
+    <TargetFramework Condition="'$(ProTargetFramework)' != ''">$(ProTargetFramework)</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0-windows</TargetFramework>
+    <ProRuntimeConfig>$(ProRoot)bin\ArcGISPro.runtimeconfig.json</ProRuntimeConfig>
+
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>GeoCartoBridge</AssemblyName>
+    <RootNamespace>GeoCartoBridge</RootNamespace>
+    <Version>0.3.0</Version>
+    <Company>GeoCarto</Company>
+    <Product>GeoCarto HTTP Bridge</Product>
+    <AssemblyTitle>GeoCarto HTTP Bridge</AssemblyTitle>
+    <Description>Loopback HTTP bridge for live editing of maps and layouts in ArcGIS Pro.</Description>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Official ArcGIS Pro SDK.  Private=false: Pro itself supplies these assemblies at run time. -->
+    <Reference Include="ArcGIS.Core">
+      <HintPath>$(ProRoot)bin\ArcGIS.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ArcGIS.Desktop.Framework">
+      <HintPath>$(ProRoot)bin\ArcGIS.Desktop.Framework.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ArcGIS.Desktop.Core">
+      <HintPath>$(ProRoot)bin\Extensions\Core\ArcGIS.Desktop.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ArcGIS.Desktop.Mapping">
+      <HintPath>$(ProRoot)bin\Extensions\Mapping\ArcGIS.Desktop.Mapping.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ArcGIS.Desktop.Layouts">
+      <HintPath>$(ProRoot)bin\Extensions\Layout\ArcGIS.Desktop.Layouts.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ArcGIS.Desktop.GeoProcessing">
+      <HintPath>$(ProRoot)bin\Extensions\Geoprocessing\ArcGIS.Desktop.GeoProcessing.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- MapProjectItem and LayoutProjectItem derive from types defined in the Catalog extension;
+         the C# compiler needs the assembly to resolve their base classes. -->
+    <Reference Include="ArcGIS.Desktop.Catalog">
+      <HintPath>$(ProRoot)bin\Extensions\Catalog\ArcGIS.Desktop.Catalog.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- One understandable error instead of CS1705 / MSB3277 floods when the target framework is older
+       than the .NET version the installed ArcGIS Pro was built against. -->
+  <Target Name="CheckProFramework" BeforeTargets="ResolveAssemblyReferences;BeforeBuild">
+    <PropertyGroup>
+      <_ProTfm Condition="Exists('$(ProRuntimeConfig)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(ProRuntimeConfig)')), '&quot;tfm&quot;\s*:\s*&quot;(net[0-9.]+)&quot;').Groups[1].Value)</_ProTfm>
+    </PropertyGroup>
+    <Error Condition="'$(_ProTfm)' != '' and !$(TargetFramework.StartsWith('$(_ProTfm)'))"
+           Text="ArcGIS Pro on this machine runs on $(_ProTfm) but this project targets $(TargetFramework): the Pro SDK assemblies cannot be compiled against from an older framework (CS1705). Build with geocarto_addin\build_addin.ps1 or pass -p:ProTargetFramework=$(_ProTfm)-windows." />
+  </Target>
+
+</Project>
