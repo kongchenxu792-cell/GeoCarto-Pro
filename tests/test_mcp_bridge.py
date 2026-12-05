@@ -183,6 +183,26 @@ class BridgeMockEndpointTests(unittest.TestCase):
         self.assertFalse(data['opened'])
         self.assertFalse(data['created'])
 
+    def test_ensure_project_switch_project_replaces_current(self):
+        self.client.create_map('OldMap')
+        self.client.create_layout('OldLayout')
+        self.mock.aprx_path = 'C:/old.aprx'
+        data = self.client.ensure_project(aprx_path='C:/new.aprx', switch_project=True)
+        self.assertTrue(data['switched'])
+        self.assertEqual(data['project_path'], 'C:/new.aprx')
+        self.assertEqual(self.client.status()['maps'], [])
+        self.assertEqual(self.client.status()['layouts'], [])
+        follow_up = self.client.ensure_project()
+        self.assertFalse(follow_up.get('switched', False))
+        self.assertEqual(follow_up['project_path'], 'C:/new.aprx')
+
+    def test_ensure_project_switch_project_requires_a_target_and_boolean(self):
+        with self.assertRaises(BridgeCommandError) as context:
+            self.client.ensure_project(switch_project=True)
+        self.assertEqual(context.exception.code, 'INVALID_REQUEST')
+        with self.assertRaises(ValueError):
+            self.client.ensure_project(switch_project='yes')
+
     def test_create_map_and_status(self):
         data = self.client.create_map('Main')
         self.assertEqual(data['map'], 'Main')
@@ -260,6 +280,32 @@ class BridgeMockEndpointTests(unittest.TestCase):
         self.assertEqual(saved['title'], 'Academic title')
         self.assertEqual(saved['frame_rect'], [25.8, 22.8, 368.4, 242.4])
         self.assertFalse(saved['open_view'])
+
+    def test_assemble_academic_layout_records_clear_existing(self):
+        self.client.create_map('M')
+        self.client.create_layout('L')
+        data = self.client.assemble_academic_layout('L', 'M', 'Title', clear_existing=False)
+        self.assertFalse(data['cleared_existing'])
+        self.assertFalse(self.mock.academic_layouts['L']['request']['clear_existing'])
+        data = self.client.assemble_academic_layout('L', 'M', 'Title')
+        self.assertTrue(data['cleared_existing'])
+        self.assertTrue(self.mock.academic_layouts['L']['request']['clear_existing'])
+        with self.assertRaises(ValueError):
+            self.client.assemble_academic_layout('L', 'M', 'Title', clear_existing='yes')
+
+    def test_assemble_multipanel_layout_records_clear_existing(self):
+        self.client.create_map('M')
+        self.client.create_layout('L')
+        panels = [{'map_name': 'M', 'name': 'panel_1'}]
+        data = self.client.assemble_multipanel_layout('L', panels, clear_existing=False)
+        self.assertTrue(data['assembled'])
+        self.assertFalse(data['cleared_existing'])
+        self.assertFalse(self.mock.multipanel_layouts['L']['request']['clear_existing'])
+        data = self.client.assemble_multipanel_layout('L', panels)
+        self.assertTrue(data['cleared_existing'])
+        self.assertTrue(self.mock.multipanel_layouts['L']['request']['clear_existing'])
+        with self.assertRaises(ValueError):
+            self.client.assemble_multipanel_layout('L', panels, clear_existing='yes')
 
     def test_assemble_academic_layout_missing_layout_and_map(self):
         with self.assertRaises(BridgeCommandError) as context:

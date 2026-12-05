@@ -649,6 +649,112 @@
           "parent_code": 6
         }
       ]
+    },
+    "esa_worldcover_academic": {
+      "name_zh": "ESA WorldCover 10m 中国期刊柔和色",
+      "name_en": "ESA WorldCover 10m Academic Journal Palette",
+      "classes": [
+        {
+          "code": 10,
+          "zh": "深翠林地",
+          "en": "Tree cover",
+          "rgb": [
+            34,
+            110,
+            68
+          ]
+        },
+        {
+          "code": 20,
+          "zh": "暖橄榄灌木",
+          "en": "Shrubland",
+          "rgb": [
+            166,
+            148,
+            86
+          ]
+        },
+        {
+          "code": 30,
+          "zh": "嫩绿草地",
+          "en": "Grassland",
+          "rgb": [
+            178,
+            212,
+            128
+          ]
+        },
+        {
+          "code": 40,
+          "zh": "麦穗暖黄耕地",
+          "en": "Cropland",
+          "rgb": [
+            240,
+            210,
+            128
+          ]
+        },
+        {
+          "code": 50,
+          "zh": "砖红建设用地",
+          "en": "Built-up",
+          "rgb": [
+            204,
+            62,
+            52
+          ]
+        },
+        {
+          "code": 60,
+          "zh": "温润沙灰裸地",
+          "en": "Bare / sparse vegetation",
+          "rgb": [
+            218,
+            206,
+            188
+          ]
+        },
+        {
+          "code": 70,
+          "zh": "冰川浅蓝白冰雪",
+          "en": "Snow and ice",
+          "rgb": [
+            236,
+            245,
+            252
+          ]
+        },
+        {
+          "code": 80,
+          "zh": "清澈湖蓝水体",
+          "en": "Permanent water bodies",
+          "rgb": [
+            56,
+            134,
+            198
+          ]
+        },
+        {
+          "code": 90,
+          "zh": "青碧湿地",
+          "en": "Herbaceous wetland",
+          "rgb": [
+            72,
+            168,
+            154
+          ]
+        },
+        {
+          "code": 100,
+          "zh": "浅卡其苔藓",
+          "en": "Moss and lichen",
+          "rgb": [
+            206,
+            196,
+            158
+          ]
+        }
+      ]
     }
   },
   "thematic_presets": {

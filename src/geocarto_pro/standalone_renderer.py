@@ -32,7 +32,8 @@ Request keys
 ``values``, ``polygons`` / ``sample_kind`` / ``bbox_wgs84``, ``classes``, ``classify_method``,
 ``breaks`` / ``class_labels`` / ``colors``, ``legend_title``, ``source_note``, ``crs_note``,
 ``font``, ``export_dpi``, ``output_path``, ``map_name``, ``layout_name``, ``layer_name``,
-``frame_rect``, ``page_mm``, ``open_view``, ``save_project`` and the T05 sizing keys
+``auto_basemap``, ``blend_mode`` (style override; defaults to Multiply when an automatic
+World Hillshade is stacked), ``frame_rect``, ``page_mm``, ``open_view``, ``save_project`` and the T05 sizing keys
 ``locator_size``, ``legend_size``, ``scalebar_size``, ``north_arrow_size``, ``margin``, ``pad``.
 """
 
@@ -60,14 +61,16 @@ REQUEST_KEYS = frozenset((
     'legend_title', 'source_note', 'crs_note', 'export_dpi', 'output_path', 'map_name', 'layout_name',
     'layer_name', 'frame_rect', 'page_mm', 'open_view', 'save_project', 'font',
     'locator_size', 'legend_size', 'scalebar_size', 'north_arrow_size', 'margin', 'pad',
-    'template', 'template_pagx', 'template_style', 'auto_basemap',
+    'template', 'template_pagx', 'template_style', 'auto_basemap', 'blend_mode',
 ))
 CLOUD_REQUEST_KEYS = frozenset(('dataset_kind', 'bbox_wgs84', 'year', 'target_crs', 'resolution_m',
                                 'force_refresh'))
 CLASSIFY_METHODS = ('auto', 'jenks', 'nice', 'log')
+BLEND_MODES = ('normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten')
 PLAN_KEYS = ('title', 'english', 'font', 'page_mm', 'frame_rect', 'export_dpi', 'data_path', 'cloud_meta',
              'classification', 'layout', 'qa_report', 'qa_markdown', 'live_steps',
-             'template', 'template_pagx', 'template_style', 'auto_basemap', 'water_context')
+             'template', 'template_pagx', 'template_style', 'auto_basemap', 'blend_mode',
+             'style_blend_mode', 'water_context')
 LIVE_RESULT_KEYS = ('mode', 'ok', 'output_path', 'qa_passed', 'qa_score', 'plan', 'bridge_results',
                     'elapsed_ms')
 HEADLESS_RESULT_KEYS = ('mode', 'ok', 'output_aprx', 'output_path', 'qa_passed', 'qa_score', 'plan',
@@ -554,26 +557,53 @@ def _final_name(result, default, key):
     return default
 
 
-def _style_arguments(classification, map_name, layer_name):
+def _recommended_has_hillshade(water_context):
+    """True when the water/basemap engine recommends a World Hillshade layer."""
+    if not isinstance(water_context, dict):
+        return False
+    for basemap in water_context.get('recommended_basemaps') or []:
+        if not isinstance(basemap, dict):
+            continue
+        text = ('%s %s' % (basemap.get('name') or '', basemap.get('url') or '')).lower()
+        if 'hillshade' in text:
+            return True
+    return False
+
+
+def _effective_style_blend_mode(spec, water_context):
+    """Explicit request override, else Multiply for an auto World Hillshade stack."""
+    explicit = spec.get('blend_mode')
+    if explicit is not None:
+        return explicit
+    if spec.get('auto_basemap') and _recommended_has_hillshade(water_context):
+        return 'multiply'
+    return None
+
+
+def _style_arguments(classification, map_name, layer_name, blend_mode=None):
     """Map a plan classification to the exact ``ProHttpBridgeClient.style_layer`` arguments."""
     classification = classification or {}
     if classification.get('kind') == 'unique_values':
-        return {
+        arguments = {
             'map_name': map_name,
             'layer_name': layer_name,
             'style_kind': 'raster_unique',
             'unique_values': classification.get('unique_values') or [],
             'resampling': 'nearest',
         }
-    return {
-        'map_name': map_name,
-        'layer_name': layer_name,
-        'style_kind': 'raster_classify',
-        'breaks': classification.get('breaks') or [],
-        'labels': classification.get('class_labels') or [],
-        'colors': classification.get('colors') or [],
-        'resampling': 'bilinear',
-    }
+    else:
+        arguments = {
+            'map_name': map_name,
+            'layer_name': layer_name,
+            'style_kind': 'raster_classify',
+            'breaks': classification.get('breaks') or [],
+            'labels': classification.get('class_labels') or [],
+            'colors': classification.get('colors') or [],
+            'resampling': 'bilinear',
+        }
+    if blend_mode is not None:
+        arguments['blend_mode'] = blend_mode
+    return arguments
 
 
 def _live_data_extent(layout):
@@ -756,6 +786,7 @@ class StandaloneAcademicRenderer:
         classification = self._classify(spec)
         layout = self._layout(spec)
         water_context = self._water_context(spec, layout)
+        style_blend_mode = _effective_style_blend_mode(spec, water_context)
         texts = self._texts(spec, classification, data)
         layout['qa_layout_meta']['page_mm'] = list(spec['page_mm'])
         qa_spec = {
@@ -793,6 +824,8 @@ class StandaloneAcademicRenderer:
             'template_pagx': spec['template_pagx'],
             'template_style': spec['template_style'],
             'auto_basemap': spec['auto_basemap'],
+            'blend_mode': style_blend_mode,
+            'style_blend_mode': style_blend_mode,
             'water_context': water_context,
             'output_path': spec['output_path'],
             'open_view': spec['open_view'],
@@ -805,7 +838,7 @@ class StandaloneAcademicRenderer:
             'qa_spec': qa_spec,
             'qa_report': qa_report,
             'qa_markdown': qa.format_qa_markdown(qa_report),
-            'live_steps': self._live_steps(spec, classification, layout, texts),
+            'live_steps': self._live_steps(spec, classification, layout, texts, water_context),
         }
         return _json_safe(plan)
 
@@ -931,9 +964,9 @@ class StandaloneAcademicRenderer:
             if not layer_name and plan['data_path']:
                 layer_name = Path(plan['data_path']).stem
             if academic_methods['style_layer']:
-                style_args = _style_arguments(plan['classification'], map_name, layer_name)
-                if basemaps_loaded and plan['classification'].get('kind') != 'unique_values':
-                    style_args['blend_mode'] = 'multiply'
+                style_args = _style_arguments(
+                    plan['classification'], map_name, layer_name,
+                    blend_mode=plan.get('style_blend_mode'))
                 results['style_layer'] = self._call_step(
                     client, 'style_layer', descriptions['style_layer'], **style_args)
                 completed.append('style_layer')
@@ -1103,13 +1136,15 @@ class StandaloneAcademicRenderer:
             raise QABlockedError(plan['qa_report'])
 
     @staticmethod
-    def _live_steps(spec, classification=None, layout=None, texts=None):
+    def _live_steps(spec, classification=None, layout=None, texts=None, water_context=None):
         """The eight bridge steps in order, with endpoint, arguments and whether they run."""
         output_path = spec['output_path']
         fallback_layer = spec['layer_name']
         if not fallback_layer and spec['data_path']:
             fallback_layer = Path(spec['data_path']).stem
-        style_args = _style_arguments(classification, spec['map_name'], fallback_layer)
+        blend_mode = _effective_style_blend_mode(spec, water_context)
+        style_args = _style_arguments(classification, spec['map_name'], fallback_layer,
+                                      blend_mode=blend_mode)
         assemble_args = _assemble_arguments(spec, layout, texts, spec['map_name'], spec['layout_name'])
         steps = [
             {'step': 1, 'name': 'ensure_project', 'endpoint': '/project/ensure', 'method': 'POST',
@@ -1301,6 +1336,13 @@ class StandaloneAcademicRenderer:
                 raise RenderConfigError('%s must be a positive number' % key)
             options[key] = value
         data_path = data_path.strip() if data_path is not None else None
+        blend_mode = request.get('blend_mode')
+        if blend_mode is not None:
+            if not isinstance(blend_mode, str) or blend_mode.strip().lower() not in BLEND_MODES:
+                raise RenderConfigError('blend_mode must be one of %s or None'
+                                        % ', '.join(BLEND_MODES))
+            blend_mode = blend_mode.strip().lower()
+        auto_basemap = _switch(request.get('auto_basemap', False), 'auto_basemap')
         return {
             'title': _required_text(request, 'title'),
             'english': english,
@@ -1332,7 +1374,8 @@ class StandaloneAcademicRenderer:
             'template': template['name'] if template is not None else None,
             'template_pagx': template_pagx.strip() if template_pagx else None,
             'template_style': template_style,
-            'auto_basemap': _switch(request.get('auto_basemap', False), 'auto_basemap'),
+            'auto_basemap': auto_basemap,
+            'blend_mode': blend_mode,
             'layout_options': options,
         }
 
