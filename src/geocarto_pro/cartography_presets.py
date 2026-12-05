@@ -59,6 +59,10 @@ _SYSTEM_ALIASES = {
     'esa_world_cover': 'esa_worldcover',
     'worldcover': 'esa_worldcover',
     'world_cover': 'esa_worldcover',
+    'esa_worldcover_academic': 'esa_worldcover_academic',
+    'esa_academic': 'esa_worldcover_academic',
+    'worldcover_academic': 'esa_worldcover_academic',
+    'academic': 'esa_worldcover_academic',
     'esri': 'esri_lulc',
     'esri_lulc': 'esri_lulc',
     'esri_10m_lulc': 'esri_lulc',
@@ -455,7 +459,10 @@ def get_landcover_table(system_name, english=False, level='all'):
     Parameters
     ----------
     system_name : str
-        ``esa_worldcover``, ``esri_lulc``, ``clcd`` or ``cnlucc`` (common short aliases accepted).
+        ``esa_worldcover``, ``esa_worldcover_academic``, ``esri_lulc``, ``clcd`` or
+        ``cnlucc`` (common short aliases accepted).  The academic variant is the
+        soft Chinese-journal palette for the ten land-cover classes used in China;
+        the official ESA WorldCover table remains unchanged under ``esa_worldcover``.
     english : bool
         Use English labels instead of Chinese labels.
     level : {'all', 'primary', 'secondary'}

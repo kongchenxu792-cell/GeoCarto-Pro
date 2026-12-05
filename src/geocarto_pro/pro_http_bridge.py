@@ -734,16 +734,28 @@ class ProHttpBridgeClient:
         """``GET /status``: project path, maps, layouts, active view and agent telemetry."""
         return self._request('GET', '/status', step_desc=step_desc)
 
-    def ensure_project(self, aprx_path=None, create_if_missing=False, step_desc=None):
-        """``POST /project/ensure``: open an existing project or create a missing one."""
+    def ensure_project(self, aprx_path=None, create_if_missing=False,
+                       switch_project=False, step_desc=None):
+        """``POST /project/ensure``: open an existing project or create a missing one.
+
+        ``switch_project`` is opt-in: the legacy request omits the field entirely,
+        so an already-open project is still returned untouched.  When it is true,
+        the bridge is allowed to close/replace the current project and open (or
+        create) ``aprx_path`` instead.
+        """
         if aprx_path is not None and not isinstance(aprx_path, str):
             raise ValueError('aprx_path must be a string or None')
         if not isinstance(create_if_missing, bool):
             raise ValueError('create_if_missing must be a boolean')
-        return self._request('POST', '/project/ensure', {
+        if not isinstance(switch_project, bool):
+            raise ValueError('switch_project must be a boolean')
+        body = {
             'aprx_path': aprx_path,
             'create_if_missing': create_if_missing,
-        }, step_desc=step_desc)
+        }
+        if switch_project:
+            body['switch_project'] = True
+        return self._request('POST', '/project/ensure', body, step_desc=step_desc)
 
     def create_map(self, name, clear_default_basemaps=True, step_desc=None):
         """``POST /map/create``: create a map in the active project."""
@@ -879,8 +891,14 @@ class ProHttpBridgeClient:
                                  locator_map_name=None, double_neatline=True, graticule=True,
                                  open_view=True, template_style=None, north_arrow_style=None,
                                  south_sea_map_name=None, south_sea_rect=None, connector_lines=None,
-                                 step_desc=None):
-        """``POST /layout/assemble_academic``: build a native academic layout in the live Pro UI."""
+                                 clear_existing=True, step_desc=None):
+        """``POST /layout/assemble_academic``: build a native academic layout in the live Pro UI.
+
+        ``clear_existing`` (default true) tells the Add-In to remove layout elements
+        left by an earlier assemble call before creating the new set.
+        """
+        if not isinstance(clear_existing, bool):
+            raise ValueError('clear_existing must be a boolean')
         payload = _academic_payload({
             'layout_name': layout_name,
             'map_name': map_name,
@@ -910,6 +928,7 @@ class ProHttpBridgeClient:
             payload['south_sea_rect'] = list(south_sea_rect)
         if connector_lines is not None:
             payload['connector_lines'] = connector_lines
+        payload['clear_existing'] = clear_existing
         return self._request('POST', '/layout/assemble_academic', payload, step_desc=step_desc)
 
     def assemble_multipanel_layout(self, layout_name, panels, title=None, english=False, font=None,
@@ -917,12 +936,18 @@ class ProHttpBridgeClient:
                                    legends=None, scalebars=None, north_arrows=None,
                                    connector_lines=None, double_neatline=False,
                                    outer_neatline_rect=None, open_view=True, heading_pt=13.0,
-                                   template_style=None, step_desc=None):
-        """``POST /layout/assemble_multipanel``: assemble triple/pair/inset/small-multiples layout."""
+                                   template_style=None, clear_existing=True, step_desc=None):
+        """``POST /layout/assemble_multipanel``: assemble triple/pair/inset/small-multiples layout.
+
+        ``clear_existing`` (default true) removes prior panel/layout elements before
+        re-assembling the same layout name.
+        """
         if not isinstance(layout_name, str) or not layout_name.strip():
             raise ValueError('layout_name must be a non-empty string')
         if not isinstance(panels, (list, tuple)) or not panels:
             raise ValueError('panels must be a non-empty list')
+        if not isinstance(clear_existing, bool):
+            raise ValueError('clear_existing must be a boolean')
         body = {
             'layout_name': layout_name.strip(),
             'panels': list(panels),
@@ -941,6 +966,7 @@ class ProHttpBridgeClient:
             'open_view': bool(open_view),
             'heading_pt': float(heading_pt),
             'template_style': _template_style_payload(template_style),
+            'clear_existing': clear_existing,
         }
         return self._request('POST', '/layout/assemble_multipanel', body, step_desc=step_desc)
 
@@ -1110,6 +1136,7 @@ class MockProBridgeServer:
         self.active_view = active_view
         self.layer_styles = {}
         self.academic_layouts = {}
+        self.multipanel_layouts = {}
         self.agent_name = None
         self.agent_version = None
         self._last_agent_seen = None
@@ -1458,14 +1485,33 @@ class MockProBridgeServer:
     def _ensure_project(self, body):
         aprx_path = body.get('aprx_path')
         create = body.get('create_if_missing', False)
+        switch = body.get('switch_project', False)
         if aprx_path is not None and not isinstance(aprx_path, str):
             raise _MockError(400, 'INVALID_REQUEST', 'aprx_path must be a string or null')
         if not isinstance(create, bool):
             raise _MockError(400, 'INVALID_REQUEST', 'create_if_missing must be a boolean')
+        if not isinstance(switch, bool):
+            raise _MockError(400, 'INVALID_REQUEST', 'switch_project must be a boolean')
         with self._lock:
-            if self.project_open:
+            if self.project_open and not switch:
                 return {'project_open': True, 'project_path': self.aprx_path,
                         'opened': False, 'created': False}
+            if switch:
+                if not aprx_path and not create:
+                    raise _MockError(400, 'INVALID_REQUEST',
+                                     'switch_project=true requires aprx_path or create_if_missing=true')
+                was_open = self.project_open
+                self.aprx_path = str(aprx_path) if aprx_path else 'mock_untitled.aprx'
+                self.project_open = True
+                self.maps.clear()
+                self.layouts.clear()
+                self.layer_styles.clear()
+                self.academic_layouts.clear()
+                self.multipanel_layouts.clear()
+                self.active_view = None
+                return {'project_open': True, 'project_path': self.aprx_path,
+                        'opened': bool(aprx_path), 'created': bool(create and not aprx_path),
+                        'switched': bool(was_open)}
             if not aprx_path and not create:
                 raise _MockError(409, 'NO_OPEN_PROJECT',
                                  'No project is open; pass aprx_path or create_if_missing=true')
@@ -1549,6 +1595,9 @@ class MockProBridgeServer:
                     'styled': True}
 
     def _assemble_academic_layout(self, body):
+        clear_existing = body.get('clear_existing', True)
+        if not isinstance(clear_existing, bool):
+            raise _MockError(400, 'INVALID_REQUEST', 'clear_existing must be a boolean')
         try:
             payload = _academic_payload(body)
         except ValueError as exc:
@@ -1578,9 +1627,12 @@ class MockProBridgeServer:
                 'elements_created': elements,
                 'warnings': [],
                 'assembled': True,
+                'cleared_existing': clear_existing,
             }
+            request = dict(payload)
+            request['clear_existing'] = clear_existing
             self.academic_layouts[layout_name] = {
-                'request': dict(payload),
+                'request': request,
                 'response': dict(response),
             }
             return response
@@ -1590,6 +1642,9 @@ class MockProBridgeServer:
         panels = body.get('panels')
         if not isinstance(panels, list) or not panels:
             raise _MockError(400, 'INVALID_REQUEST', 'panels must be a non-empty list')
+        clear_existing = body.get('clear_existing', True)
+        if not isinstance(clear_existing, bool):
+            raise _MockError(400, 'INVALID_REQUEST', 'clear_existing must be a boolean')
         with self._lock:
             if layout_name not in self.layouts:
                 raise _MockError(404, 'LAYOUT_NOT_FOUND', 'Layout %r does not exist' % layout_name)
@@ -1612,14 +1667,22 @@ class MockProBridgeServer:
                 created.append('connector_%d' % (i + 1))
             if body.get('open_view', True):
                 self.active_view = layout_name
-            return {
+            response = {
                 'layout': layout_name,
                 'panels': len(panels),
                 'map_frame': panels[0].get('name', 'panel_1'),
                 'elements_created': created,
                 'warnings': warnings,
                 'assembled': True,
+                'cleared_existing': clear_existing,
             }
+            request = dict(body)
+            request['clear_existing'] = clear_existing
+            self.multipanel_layouts[layout_name] = {
+                'request': request,
+                'response': dict(response),
+            }
+            return response
 
     def _create_layout(self, body):
         name = self._required_text(body, 'name')

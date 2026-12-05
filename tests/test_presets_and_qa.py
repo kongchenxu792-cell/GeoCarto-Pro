@@ -84,6 +84,31 @@ class PresetFileTests(unittest.TestCase):
             actual = {entry['code'] for entry in DATA['landcover_systems'][system]['classes']}
             self.assertEqual(actual, codes, system)
 
+    def test_academic_landcover_palette_is_exact(self):
+        table = presets.get_landcover_table('esa_worldcover_academic')
+        self.assertEqual(table, [
+            [10, '深翠林地', [34, 110, 68]],
+            [20, '暖橄榄灌木', [166, 148, 86]],
+            [30, '嫩绿草地', [178, 212, 128]],
+            [40, '麦穗暖黄耕地', [240, 210, 128]],
+            [50, '砖红建设用地', [204, 62, 52]],
+            [60, '温润沙灰裸地', [218, 206, 188]],
+            [70, '冰川浅蓝白冰雪', [236, 245, 252]],
+            [80, '清澈湖蓝水体', [56, 134, 198]],
+            [90, '青碧湿地', [72, 168, 154]],
+            [100, '浅卡其苔藓', [206, 196, 158]],
+        ])
+        self.assertEqual(table, presets.get_landcover_table('worldcover_academic'))
+        self.assertEqual(table, presets.get_landcover_table('academic'))
+
+    def test_official_esa_worldcover_palette_is_unchanged(self):
+        table = presets.get_landcover_table('esa_worldcover')
+        self.assertEqual(len(table), 11)
+        self.assertEqual(table[0], [10, '乔木林地', [0, 100, 0]])
+        self.assertEqual(table[3], [40, '耕地', [240, 150, 255]])
+        self.assertEqual(table[9], [95, '红树林', [0, 207, 117]])
+        self.assertEqual(table[-1], [100, '苔藓与地衣', [250, 230, 160]])
+
     def test_landcover_entries_have_bilingual_names_and_rgb(self):
         for system, block in DATA['landcover_systems'].items():
             for entry in block['classes']:

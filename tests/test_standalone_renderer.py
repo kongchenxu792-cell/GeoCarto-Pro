@@ -741,6 +741,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(steps['style_layer']['endpoint'], '/layer/style')
         self.assertEqual(steps['style_layer']['arguments']['style_kind'], 'raster_classify')
         self.assertEqual(steps['style_layer']['arguments']['resampling'], 'bilinear')
+        self.assertNotIn('blend_mode', steps['style_layer']['arguments'])
+        self.assertIsNone(plan['style_blend_mode'])
         self.assertEqual(steps['assemble_academic_layout']['endpoint'], '/layout/assemble_academic')
         self.assertEqual(steps['assemble_academic_layout']['arguments']['double_neatline'], True)
         self.assertEqual(steps['assemble_academic_layout']['arguments']['graticule'], True)
@@ -834,6 +836,7 @@ class PlanTests(unittest.TestCase):
             'cloud no kind': dem_request(cloud_request={'bbox_wgs84': BBOX}),
             'cloud no bbox': dem_request(cloud_request={'dataset_kind': 'dem'}),
             'cloud year': dem_request(cloud_request={'dataset_kind': 'dem', 'bbox_wgs84': BBOX, 'year': 'x'}),
+            'bad blend mode': dem_request(blend_mode='glow'),
             'landcover with dem data': {'title': 'c', 'landcover_system': 'esa_worldcover',
                                         'cloud_request': {'dataset_kind': 'dem', 'bbox_wgs84': BBOX}},
         }
@@ -1435,6 +1438,52 @@ class WaterContextAutoBasemapTests(unittest.TestCase):
             inland_names = [entry['name'] for entry in server.maps['QingyangMap']]
             self.assertEqual(inland_names[0], 'World Hillshade')
             self.assertEqual(len(inland_names), 2)
+
+    def test_auto_basemap_multiplies_landcover_and_plan_reflects_it(self):
+        with pb.MockProBridgeServer(project_open=True, aprx_path='C:/work/t.aprx') as server:
+            client = pb.ProHttpBridgeClient(server.base_url)
+            renderer = sr.StandaloneAcademicRenderer(bridge_client=client)
+            result = renderer.render_live({
+                'title': '甘肃土地利用自动浮雕',
+                'landcover_system': 'esa_worldcover_academic',
+                'data_path': 'C:/data/lc.tif',
+                'bbox_wgs84': [106.34, 35.24, 108.76, 37.17],
+                'auto_basemap': True,
+                'map_name': 'LandcoverMap',
+                'layout_name': 'LandcoverLayout',
+                'save_project': False,
+            })
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['plan']['blend_mode'], 'multiply')
+            self.assertEqual(result['plan']['style_blend_mode'], 'multiply')
+            self.assertEqual(result['plan']['live_steps'][3]['arguments']['blend_mode'],
+                             'multiply')
+            self.assertEqual(
+                server.layer_styles[('LandcoverMap', 'lc')].get('blend_mode'), 'multiply')
+            self.assertEqual(server.maps['LandcoverMap'][0]['name'], 'World Hillshade')
+
+    def test_explicit_blend_mode_overrides_auto_hillshade(self):
+        with pb.MockProBridgeServer(project_open=True, aprx_path='C:/work/t.aprx') as server:
+            client = pb.ProHttpBridgeClient(server.base_url)
+            renderer = sr.StandaloneAcademicRenderer(bridge_client=client)
+            result = renderer.render_live({
+                'title': '甘肃土地利用自动浮雕',
+                'landcover_system': 'esa_worldcover_academic',
+                'data_path': 'C:/data/lc.tif',
+                'bbox_wgs84': [106.34, 35.24, 108.76, 37.17],
+                'auto_basemap': True,
+                'blend_mode': 'screen',
+                'map_name': 'OverrideMap',
+                'layout_name': 'OverrideLayout',
+                'save_project': False,
+            })
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['plan']['blend_mode'], 'screen')
+            self.assertEqual(result['plan']['style_blend_mode'], 'screen')
+            self.assertEqual(result['plan']['live_steps'][3]['arguments']['blend_mode'],
+                             'screen')
+            self.assertEqual(
+                server.layer_styles[('OverrideMap', 'lc')].get('blend_mode'), 'screen')
 
 
 if __name__ == '__main__':
