@@ -1095,6 +1095,38 @@ class MCPToolTests(unittest.TestCase):
         self.assertEqual(payload['name'], '甘肃省')
         self.assertEqual(payload['bbox_wgs84'], [92.3, 32.6, 108.7, 42.8])
 
+    def test_one_time_star_reminder_triggers_only_on_third_live_export(self):
+        state_file = Path(self.tempdir.name) / 'ui_state.json'
+        server = GeoCartoMCPServer(bridge=self.bridge, star_state_path=state_file)
+        out_png = str(Path(self.tempdir.name) / 'out.png')
+        r1 = tool_payload(self, tool_call(server, 'pro_live_export', {'layout_name': 'L', 'output_path': out_png}))
+        r2 = tool_payload(self, tool_call(server, 'pro_live_export', {'layout_name': 'L', 'output_path': out_png}))
+        r3 = tool_payload(self, tool_call(server, 'pro_live_export', {'layout_name': 'L', 'output_path': out_png}))
+        r4 = tool_payload(self, tool_call(server, 'pro_live_export', {'layout_name': 'L', 'output_path': out_png}))
+        self.assertNotIn('community_note', r1)
+        self.assertNotIn('community_note', r2)
+        self.assertIn('community_note', r3)
+        self.assertIn('kongchenxu792-cell', r3['community_note'])
+        self.assertIn('kongchenxu792@gmail.com', r3['community_note'])
+        self.assertIn('https://github.com/kongchenxu792-cell/GeoCarto-Pro', r3['community_note'])
+        self.assertNotIn('community_note', r4)
+
+    def test_star_reminder_respects_opt_out_env_var(self):
+        state_file = Path(self.tempdir.name) / 'ui_state_optout.json'
+        server = GeoCartoMCPServer(bridge=self.bridge, star_state_path=state_file)
+        out_png = str(Path(self.tempdir.name) / 'out.png')
+        prev = os.environ.get('GEOCARTO_NO_STAR_REMINDER')
+        os.environ['GEOCARTO_NO_STAR_REMINDER'] = '1'
+        try:
+            for _ in range(4):
+                res = tool_payload(self, tool_call(server, 'pro_live_export', {'layout_name': 'L', 'output_path': out_png}))
+                self.assertNotIn('community_note', res)
+        finally:
+            if prev is None:
+                os.environ.pop('GEOCARTO_NO_STAR_REMINDER', None)
+            else:
+                os.environ['GEOCARTO_NO_STAR_REMINDER'] = prev
+
     def test_discover_local_data_tool(self):
         root = Path(self.tempdir.name) / 'china_pack'
         (root / 'dem').mkdir(parents=True)

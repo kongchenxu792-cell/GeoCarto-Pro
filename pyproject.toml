@@ -7,8 +7,15 @@ name = "geocarto-pro"
 version = "0.3.0"
 description = "Open-source AI Agent x ArcGIS Pro academic cartography engine and live UI bridge"
 readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "kongchenxu792-cell", email = "kongchenxu792@gmail.com"}]
 requires-python = ">=3.9"
 dependencies = ["numpy"]
+
+[project.urls]
+Homepage = "https://github.com/kongchenxu792-cell/GeoCarto-Pro"
+Repository = "https://github.com/kongchenxu792-cell/GeoCarto-Pro"
+Issues = "https://github.com/kongchenxu792-cell/GeoCarto-Pro/issues"
 
 [project.optional-dependencies]
 dev = []

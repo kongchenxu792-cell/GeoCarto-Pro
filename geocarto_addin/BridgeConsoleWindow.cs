@@ -137,6 +137,7 @@ namespace GeoCartoBridge
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             root.Children.Add(BuildCards());
 
@@ -196,9 +197,52 @@ namespace GeoCartoBridge
             Grid.SetRow(buttons, 4);
             root.Children.Add(buttons);
 
+            var footer = BuildFooter();
+            Grid.SetRow(footer, 5);
+            root.Children.Add(footer);
+
             _topmost.Checked += (_, _) => Topmost = true;
             _topmost.Unchecked += (_, _) => Topmost = false;
             return root;
+        }
+
+        private UIElement BuildFooter()
+        {
+            var text = new TextBlock
+            {
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(115, 115, 115)),
+                Margin = new Thickness(2, 8, 2, 0),
+                TextWrapping = TextWrapping.Wrap,
+            };
+            text.Inlines.Add(new System.Windows.Documents.Run(
+                "GeoCarto-Pro v" + BridgeContract.AddInVersion + " (MIT) · 作者："
+                + BridgeContract.AuthorHandle + " (" + BridgeContract.AuthorEmail + ") · "));
+            var link = new System.Windows.Documents.Hyperlink(
+                new System.Windows.Documents.Run("觉得好用？欢迎给 GitHub 点个 Star ★"))
+            {
+                NavigateUri = new Uri(BridgeContract.RepositoryUrl),
+                Foreground = new SolidColorBrush(Color.FromRgb(9, 105, 218)),
+            };
+            link.RequestNavigate += (_, e) =>
+            {
+                OpenExternalUrl(e.Uri.AbsoluteUri);
+                e.Handled = true;
+            };
+            text.Inlines.Add(link);
+            return text;
+        }
+
+        private void OpenExternalUrl(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _hint.Text = "无法打开链接：" + ex.Message;
+            }
         }
 
         private UIElement BuildCards()

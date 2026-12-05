@@ -13,6 +13,9 @@ namespace GeoCartoBridge
     {
         public const string ApiVersion = "1.0";
         public const string AddInVersion = "0.3.0";
+        public const string AuthorHandle = "kongchenxu792-cell";
+        public const string AuthorEmail = "kongchenxu792@gmail.com";
+        public const string RepositoryUrl = "https://github.com/kongchenxu792-cell/GeoCarto-Pro";
         public const string LoopbackHost = "127.0.0.1";
         public const int DefaultPort = 18765;
         public const string PortVariable = "GEOCARTO_BRIDGE_PORT";

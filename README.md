@@ -222,3 +222,13 @@ geocarto-hygiene
 ```
 
 测试覆盖打包/版本一致性、资产双布局解析、旧 `scripts/*.py` 三种导入方式、CLI 入口和全量制图算法。CI 在 Python 3.10 / 3.11 上执行同样的可编辑安装、入口冒烟、全量离线单测与仓库合规巡检。
+
+---
+
+## 作者与交流（Author & Support）
+
+- **原作者**：[`kongchenxu792-cell`](https://github.com/kongchenxu792-cell)
+- **联系邮箱**：`kongchenxu792@gmail.com`（欢迎科研制图需求反馈、开源协作，以及 **AI Agent / GeoAI** 研发机会交流与内推）
+- **官方仓库**：[https://github.com/kongchenxu792-cell/GeoCarto-Pro](https://github.com/kongchenxu792-cell/GeoCarto-Pro)
+
+> 如果 GeoCarto-Pro 帮你的论文或科研项目节省了制图时间，欢迎在右上角点一个 **Star ⭐** 支持持续维护！

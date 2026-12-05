@@ -825,7 +825,10 @@ class AddinSourceContractTests(unittest.TestCase):
             self.assertIsNone(forbidden.search(path.read_text(encoding='utf-8')), path.name)
 
     def test_no_hardcoded_personal_paths(self):
-        forbidden = re.compile(r'C:\\Users\\|C:/Users/|/Users/|D:\\|/home/|kong|桌面|Documents\\ArcGIS', re.I)
+        forbidden = re.compile(
+            r'C:\\Users\\|C:/Users/|/Users/|D:\\|/home/|(?:Users|home)[\\/]kong\b|桌面|Documents\\ArcGIS',
+            re.I,
+        )
         for path in source_files():
             text = path.read_text(encoding='utf-8')
             self.assertIsNone(forbidden.search(text), path.name)

@@ -20,12 +20,58 @@ from . import __version__
 
 __all__ = [
     'MCP_PROTOCOL_VERSION', 'SERVER_NAME', 'SERVER_VERSION',
+    'AUTHOR_HANDLE', 'AUTHOR_EMAIL', 'REPO_URL', 'STAR_REMINDER_THRESHOLD',
+    'DEFAULT_STAR_STATE_PATH', 'maybe_star_reminder',
     'MCPError', 'MCPToolError', 'GeoCartoMCPServer', 'main',
 ]
 
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_NAME = 'geocarto-pro'
 SERVER_VERSION = __version__
+AUTHOR_HANDLE = 'kongchenxu792-cell'
+AUTHOR_EMAIL = 'kongchenxu792@gmail.com'
+REPO_URL = 'https://github.com/kongchenxu792-cell/GeoCarto-Pro'
+STAR_REMINDER_THRESHOLD = 3
+DEFAULT_STAR_STATE_PATH = Path.home() / '.geocarto_pro' / 'ui_state.json'
+
+
+def maybe_star_reminder(state_path=None, threshold=STAR_REMINDER_THRESHOLD):
+    """Record one successful live export and return a one-time GitHub Star note on the Nth export.
+
+    Respects ``GEOCARTO_NO_STAR_REMINDER=1`` and never raises on read-only/unwritable filesystems.
+    Returns ``None`` on every call except the single call that reaches ``threshold`` for the first
+    time.
+    """
+    if state_path is None:
+        return None
+    if str(os.environ.get('GEOCARTO_NO_STAR_REMINDER', '')).strip().lower() in ('1', 'true', 'yes'):
+        return None
+    path = Path(state_path)
+    state = {'successful_exports': 0, 'star_reminded': False}
+    try:
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                state['successful_exports'] = int(loaded.get('successful_exports', 0))
+                state['star_reminded'] = bool(loaded.get('star_reminded', False))
+    except Exception:
+        pass
+
+    state['successful_exports'] += 1
+    note = None
+    if not state['star_reminded'] and state['successful_exports'] >= int(threshold):
+        state['star_reminded'] = True
+        note = (
+            '如果 GeoCarto-Pro 帮您节省了制图时间，欢迎给开源仓库点个 Star 支持原作者 '
+            '%s（%s）：%s（本提示仅出现一次，后续不再打扰）'
+            % (AUTHOR_HANDLE, AUTHOR_EMAIL, REPO_URL)
+        )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    except Exception:
+        pass
+    return note
 
 
 class MCPError(RuntimeError):
@@ -175,11 +221,12 @@ class GeoCartoMCPServer:
         Value returned by ``initialize``.
     """
 
-    def __init__(self, bridge=None, protocol_version=MCP_PROTOCOL_VERSION):
+    def __init__(self, bridge=None, protocol_version=MCP_PROTOCOL_VERSION, star_state_path=None):
         if protocol_version is not None and not isinstance(protocol_version, str):
             raise ValueError('protocol_version must be a string')
         self.bridge = bridge
         self.protocol_version = protocol_version or MCP_PROTOCOL_VERSION
+        self.star_state_path = star_state_path
         self._tools = {}
         self._register_default_tools()
 
@@ -514,6 +561,10 @@ class GeoCartoMCPServer:
             else:
                 result = {'export': result}
             result['qa_report'] = qa_report
+        note = maybe_star_reminder(self.star_state_path)
+        if note:
+            result = dict(result) if isinstance(result, dict) else {'export': result}
+            result['community_note'] = note
         return result
 
     @staticmethod
@@ -548,7 +599,13 @@ class GeoCartoMCPServer:
             if 'aprx_path' in arguments:
                 kwargs['aprx_path'] = arguments['aprx_path']
         renderer = renderer_module.StandaloneAcademicRenderer(bridge_client=self.bridge)
-        return _json_safe(renderer.render(request, mode=mode, **kwargs))
+        result = _json_safe(renderer.render(request, mode=mode, **kwargs))
+        if mode == 'live' and isinstance(result, dict):
+            note = maybe_star_reminder(self.star_state_path)
+            if note:
+                result = dict(result)
+                result['community_note'] = note
+        return result
 
     @staticmethod
     def _tool_list_academic_templates(arguments):
@@ -829,7 +886,7 @@ def main(argv=None):
             agent_version=SERVER_VERSION,
         )
 
-    server = GeoCartoMCPServer(bridge=bridge)
+    server = GeoCartoMCPServer(bridge=bridge, star_state_path=DEFAULT_STAR_STATE_PATH)
     server.serve_stdio()
     return 0
 

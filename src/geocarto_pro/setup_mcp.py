@@ -244,6 +244,8 @@ def main(argv=None):
     if args.clipboard:
         if _copy_to_clipboard(text):
             print('\n[已自动复制到剪贴板！] 直接 Ctrl+V 粘贴到你的 Agent MCP 配置中即可。')
+    print('\nGeoCarto-Pro (MIT) · 作者：kongchenxu792-cell (kongchenxu792@gmail.com)')
+    print('觉得好用欢迎给 GitHub 点个 Star：https://github.com/kongchenxu792-cell/GeoCarto-Pro')
     return 0
 
 
