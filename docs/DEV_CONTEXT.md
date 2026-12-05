@@ -4,13 +4,13 @@
 
 ---
 
-## 1. 当前版本快照（v0.3.0 → v0.4.0-dev，面向中国科研制图用户）
+## 1. 当前版本快照（v0.4.0，面向中国科研制图用户）
 
 - **产品定位**：开源免费（MIT）的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**，主要服务中国高校/科研院所研究者。核心竞争力是**免梯子零数据开箱即用 + 实时驱动打开的 ArcGIS Pro 活 UI**，输出全部为原生可编辑的地图框、CIM 符号、经纬网、图例、比例尺与指北针。
 - **核心交付规模**：
-  - **C# ArcGIS Pro Add-In（`geocarto_addin/`）**：零第三方 NuGet 依赖，13 个 Localhost HTTP 端点 + 7 类原生 CIM 符号渲染器 + 多图框学术组合版面引擎 + 纯 C# WPF 非模态实时监控控制台；编译严格保持 **0 Warning / 0 Error**。
-  - **标准 Python 包与制图算法栈（`src/geocarto_pro/` + `scripts/` 兼容层 + `assets/`）**：16 个标准 MCP (JSON-RPC 2.0) 工具与 3 个 CLI 入口（`geocarto-mcp` / `geocarto-setup` / `geocarto-hygiene`），含 T17 免梯子阿里云 DataV GeoAtlas 行政区划引擎（零扫盘 O(1) 显式本地文件 → 缓存 → DataV）、偏态自适应分级、科研配色与 12 条审图 QA、防碰撞构图优化、国内无梯子三级混合数据路由、128 KB 离线海陆与大湖拓扑引擎、学术模板与通用制图规则库。
-  - **测试与 CI**：571 项全离线单元测试 + `repo_hygiene_check.py` 安全合规巡检 + GitHub Actions CI Python 3.10 / 3.11 矩阵（`.github/workflows/ci.yml`）。
+  - **C# ArcGIS Pro Add-In（`geocarto_addin/`）**：零第三方 NuGet 依赖，13 个 Localhost HTTP 端点 + 7 类原生 CIM 符号渲染器 + 多图框学术组合版面引擎（支持 `clear_existing` 重跑清旧元素与 `/project/ensure` 显式 `switch_project` 安全切工程）+ 纯 C# WPF 非模态实时监控控制台（含署名与 GitHub Star 链接）；编译严格保持 **0 Warning / 0 Error**。
+  - **标准 Python 包与制图算法栈（`src/geocarto_pro/` + `scripts/` 兼容层 + `assets/`）**：16 个标准 MCP (JSON-RPC 2.0) 工具与 3 个 CLI 入口（`geocarto-mcp` / `geocarto-setup` / `geocarto-hygiene`），含 T17 免梯子阿里云 DataV GeoAtlas 行政区划引擎（零扫盘 O(1) 显式本地文件 → 缓存 → DataV）、`esa_worldcover_academic` 雅致学术配色、自动山体浮雕 `Multiply` 融合、偏态自适应分级、科研配色与 12 条审图 QA、防碰撞构图优化、国内无梯子三级混合数据路由、128 KB 离线海陆与大湖拓扑引擎、学术模板与通用制图规则库。
+  - **测试与 CI**：583 项全离线单元测试 + `repo_hygiene_check.py` 安全合规巡检 + GitHub Actions CI Python 3.10 / 3.11 矩阵全绿（`.github/workflows/ci.yml`）。
 
 ---
 
@@ -67,6 +67,7 @@
 - **广东省研究区三联图（2023 年）**：`docs/images/showcase_guangdong_triple.jpg` —— 4 图框（中国区位 + 南海十段线虚线插图 + 6 级 DEM + CLCD 2023 7 类现存地类），T15 自动识别 46.2% 南海海陆并置底叠加，300 DPI 零告警。
 - **杭州市人口热力图（2020 年）**：`docs/images/showcase_hangzhou_pop.jpg` —— T15 自动识别东海/杭州湾（2.6%）与千岛湖，T01 对数封顶分级（`< 5` 到 `> 20 000`），13 个区县水平白晕圈标注，300 DPI 零告警。
 - **甘肃省土地利用浮雕图（2021 年 · 零数据免梯子）**：`docs/images/showcase_gansu_landcover.jpg` —— 狭长斜向省域实机压测，T17 DataV GeoAtlas 免梯子直连拉取甘肃 14 市 + 省界 + 全国省级 Albers 边界 + ESA WorldCover 2021，`World Hillshade` 置底 + `Multiply` 正片叠底浮雕融合，T05 将图例置左下空白区（`BL`）彻底避开庆阳市，14 地州市中文标注，300 DPI 零告警。
+- **黄河流域 50 年居民点时空演变四联图（1975—2025 年）**：`docs/images/showcase_yellow_river_evolution.jpg` —— 大尺度水文流域（HydroBASINS L3+L5 剔除鄂尔多斯内流区，82.1 万 km²）+ HydroRIVERS 三级水系 + EU JRC GHSL 20 年节点 4 期数据（扩张 4.42 倍）+ 纯 NumPy 1σ 标准差椭圆与重心迁移轨迹（19.8 km），300 DPI 零告警。
 
 ### 4.1 T19 实机踩坑与后续微改进备忘
 1. **立体浮雕质感必选组合**：栅格专题图务必置底叠加 `World Hillshade`（`position="bottom"`）并对专题栅格开 `blend_mode="Multiply"`（搭配柔和中国学术色表），否则成图会发白发平。

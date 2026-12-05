@@ -30,8 +30,9 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>GeoCartoBridge</AssemblyName>
     <RootNamespace>GeoCartoBridge</RootNamespace>
-    <Version>0.3.0</Version>
-    <Company>GeoCarto</Company>
+    <Version>0.4.0</Version>
+    <Authors>kongchenxu792-cell</Authors>
+    <Company>GeoCarto-Pro (kongchenxu792-cell)</Company>
     <Product>GeoCarto HTTP Bridge</Product>
     <AssemblyTitle>GeoCarto HTTP Bridge</AssemblyTitle>
     <Description>Loopback HTTP bridge for live editing of maps and layouts in ArcGIS Pro.</Description>

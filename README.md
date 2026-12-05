@@ -1,6 +1,6 @@
 # GeoCarto-Pro
 
-[![Release](https://img.shields.io/badge/release-v0.3.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.3.0)
+[![Release](https://img.shields.io/badge/release-v0.4.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.4.0)
 [![CI](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![ArcGIS Pro](https://img.shields.io/badge/ArcGIS%20Pro-3.3%20--%203.7-0079C1.svg)](#arcgis-pro-add-in)
@@ -15,7 +15,7 @@
 
 ## 核心优势亮点（Why GeoCarto-Pro）
 
-| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.3.0** |
+| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.4.0** |
 |---|---|---|
 | **活 UI 原生编辑性** | 后台无头导出死图，微调一个标注就要重跑脚本 | **实时驱动打开的 ArcGIS Pro 活 UI**，图框、经纬网、图例、比例尺、指北针与 CIM 符号全部原生可鼠标精修 |
 | **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **16 个标准 MCP 工具** + **13 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)，双击 `setup_mcp.cmd` 10 秒接入，支持跨机 SSH 隧道与 `X-Bridge-Token` 鉴权 |
@@ -42,6 +42,11 @@
 > 狭长斜向省域极端几何实机压测：由 T17 `fetch_admin_boundary` 免梯子直连阿里云 DataV GeoAtlas 拉取甘肃省及 14 地州市 Albers 边界 + 开放 ESA WorldCover 2021，`World Hillshade` 置底 + `Multiply` 正片叠底呈现祁连山/河西走廊/黄土高原立体浮雕，T05 自动将图例避让至左下空白区（`BL`）彻底消除庆阳市压盖，14 地州市水平白晕圈中文标注（300 DPI，零告警）。
 
 ![甘肃省土地利用类型空间分布浮雕图](docs/images/showcase_gansu_landcover.jpg)
+
+### 4. 黄河流域 50 年居民点时空演变格局（1975—2025 年 · 20 年节点四联图）
+> 大尺度流域长时序复杂分析实机案例：结合 WWF HydroBASINS（精准剔除 14.19 万 km² 鄂尔多斯内流区，82.1 万 km² 真实水文边界）+ HydroRIVERS 三级干支流水系 + EU JRC GHSL 50 年四期建成密度（1975 / 1995 / 2015 / 2025，面积扩张 **4.42 倍**）+ 纯 NumPy 1σ 标准差椭圆（SDE）与 50 年重心迁移轨迹（19.8 km），通过 T16 多期小倍图引擎 + `World Hillshade` 正片叠底在活 UI 一次性装配（300 DPI，零告警）。
+
+![黄河流域 50 年居民点时空演变格局](docs/images/showcase_yellow_river_evolution.jpg)
 
 ---
 
@@ -76,7 +81,7 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 +-------------------------------------------------------------------+
 | 3. Data: T03 Cloud STAC/COG + Local LRU Cache & Admin Boundaries  |
 +-------------------------------------------------------------------+
-| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.3.0) + Python GDAL  |
+| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.4.0) + Python GDAL  |
 +-------------------------------------------------------------------+
 | 1. Output: Live Editable .aprx + 300 DPI PNG/PDF + QA & CSV Logs  |
 +-------------------------------------------------------------------+
@@ -102,7 +107,7 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 ## Install & Quick Start
 
 1. **安装 ArcGIS Pro 插件**：
-   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.3.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.3.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
+   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.4.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.4.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
    - **ArcGIS Pro 3.3 – 3.5（及 3.6 过渡版本）**：克隆仓库后运行自动探测构建脚本（见下方 [ArcGIS Pro Add-In](#arcgis-pro-add-in)）。发布验收矩阵重点覆盖 3.3–3.5 与 3.7；3.6 请以构建脚本探测出的 .NET 运行时为准。
 2. **Python 环境说明（重要：切勿修改 Pro 默认只读环境）**：
    - **使用 ArcGIS Pro 内置 Python（推荐）**：`arcgispro-py3` 已预装 `numpy`、`osgeo.gdal`、`requests`，**无需执行 `pip install`**，直接跑单测即可：

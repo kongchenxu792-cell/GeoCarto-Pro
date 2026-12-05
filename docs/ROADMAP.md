@@ -24,9 +24,18 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## T19｜极端几何场景 300 DPI 压测与动态演示发布（负责：Antigravity · **狭长省域压测已完成，待录 GIF 发版**）
+## T19｜极端几何与长时序复杂场景 300 DPI 压测与 `v0.4.0` 发布（负责：Antigravity · **已发版 `v0.4.0`**）
 
-- **目标**：验证防碰撞排版算法（T05）与多面板引擎（T16）在极端几何轮廓下的稳定性，发布 `v0.4.0`。
-- **进度与剩余交付**：
-  1. **已完成**：狭长斜向省域（**甘肃省**）零本地数据免梯子端到端 300 DPI 实机压测验收通过，浮雕成品图已收入 `docs/images/showcase_gansu_landcover.jpg`；
-  2. **待完成**：录制 15–30 秒活 UI 实时驱动演示 GIF 嵌入 `README.md`，并在 C# Add-In 补齐两项实机微改进（`/layout/assemble_academic` 重跑清旧元素 + `/project/ensure` 可选切工程）后发布 GitHub Release `v0.4.0`。
+- **目标**：验证防碰撞排版算法（T05）与多面板引擎（T16）在极端几何轮廓及大尺度长时序演变下的稳定性，发布 `v0.4.0`。
+- **已完成交付**：
+  1. 狭长斜向省域（**甘肃省**）零本地数据免梯子端到端 300 DPI 浮雕实机压测验收通过（`docs/images/showcase_gansu_landcover.jpg`）；
+  2. 大尺度水文流域长时序复杂分析（**黄河流域 1975—2025 年 20 年节点四联居民点演变 + 重心迁移 + 1σ 标准差椭圆**）300 DPI 实机验收通过（`docs/images/showcase_yellow_river_evolution.jpg`）；
+  3. 落地两项 C# Add-In 实机微改进（`clear_existing` 清旧元素防残影 + `/project/ensure` 显式 `switch_project`）、默认浮雕 `Multiply` 融合、`esa_worldcover_academic` 配色、作者署名与轻量一次性 Star 提醒，并正式发布 GitHub Release **`v0.4.0`**。
+
+---
+
+## 下一阶段预览（v0.5.0 规划方向）
+
+1. **时空演变分析引擎**：内置纯 `numpy + osgeo.ogr/gdal` 零扩展依赖的加权重心迁移、1σ 标准差椭圆（SDE）、2D 核密度（KDE）与多源地形/水系分带统计工具；
+2. **视觉复核与轻量微调**：支持导出预览图直接回传给多模态 AI 审图，以及克制的单布局元素微调接口；
+3. **活 UI 实机演示动图（GIF）**：录制 15–20 秒活 UI 实时驱动演示 GIF 置顶 `README.md`。
