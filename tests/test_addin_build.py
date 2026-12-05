@@ -357,6 +357,10 @@ class AddinSourceContractTests(unittest.TestCase):
                 expected = set(self.mock_keys[endpoint])
                 if endpoint == 'run_arcpy':
                     self.assertTrue(expected <= keys, expected - keys)   # "result" has more detail in Pro
+                elif endpoint == 'ensure_project':
+                    # v0.4.0-p1 adds "switched"; the Python mock of the moment predates it.
+                    self.assertTrue(expected <= keys, expected - keys)
+                    self.assertEqual(keys - expected, {'switched'})
                 elif endpoint == 'status':
                     # HttpBridgeServer.WithTelemetry() merges the telemetry keys on top of StatusAsync();
                     # the Python mock of the moment only knows the first three of them.
@@ -367,10 +371,10 @@ class AddinSourceContractTests(unittest.TestCase):
                 else:
                     self.assertEqual(keys, expected)
         # request field names
-        operations = read('ProOperations.cs')
-        for key in ('aprx_path', 'create_if_missing', 'name', 'clear_default_basemaps', 'map_name', 'data_path',
-                    'layer_name', 'visible', 'width_mm', 'height_mm', 'open_view', 'layout_name', 'output_path',
-                    'dpi', 'action', 'params'):
+        operations = read('ProOperations.cs') + read('AcademicLayoutBuilder.cs') + read('MultipanelLayoutBuilder.cs')
+        for key in ('aprx_path', 'create_if_missing', 'switch_project', 'name', 'clear_default_basemaps',
+                    'map_name', 'data_path', 'clear_existing', 'layer_name', 'visible', 'width_mm',
+                    'height_mm', 'open_view', 'layout_name', 'output_path', 'dpi', 'action', 'params'):
             self.assertIn('"%s"' % key, operations, key)
 
     def test_security_rules_are_implemented(self):
@@ -415,10 +419,12 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertLess(current, closed, 'the open project is read first')
         self.assertLess(closed, conflict, '409 is decided only for a Pro without a project')
         self.assertIn('if (string.IsNullOrWhiteSpace(aprxPath) && !createIfMissing)', block)
-        # the "already open" branch is the fall-through of the same if: no error code can be raised
-        # before the project check, and the response reports the three flags
-        self.assertNotIn('BridgeException', block[:closed])
-        self.assertEqual(csharp_method_keys('EnsureProjectAsync'), set(self.mock_keys['ensure_project']))
+        # the "already open" branch is the fall-through of the same if: no 409 can be raised
+        # before the project check, and the response reports the four flags
+        self.assertNotIn('Codes.NoOpenProject', block[:closed])
+        self.assertNotIn('409,', block[:closed])
+        self.assertEqual(csharp_method_keys('EnsureProjectAsync'),
+                         set(self.mock_keys['ensure_project']) | {'switched'})
         # the error message of the 409 case still matches what the client sees on an empty Pro
         self.assertIn('"No project is open; pass aprx_path or create_if_missing=true"', block)
 
@@ -428,13 +434,21 @@ class AddinSourceContractTests(unittest.TestCase):
         block = csharp_method_source('EnsureProjectAsync')
         self.assertNotIn('QueuedTask', block)
         dispatch = block.index('OnUiThreadAsync(async () =>')
-        self.assertLess(dispatch, block.index('Project.CreateAsync('))
-        self.assertLess(dispatch, block.index('Project.OpenAsync('))
+        for call in ('OpenProjectAtAsync(', 'CreateProjectAtAsync('):
+            self.assertGreater(block.index(call), dispatch, call)
+            self.assertNotIn(call, block[:dispatch], call)
         operations = read('ProOperations.cs')
         self.assertIn('return application.Dispatcher.InvokeAsync(action).Task.Unwrap();', operations)
         self.assertRegex(operations, r'var application = ProApp\.Current;')
         for call in ('Project.CreateAsync(', 'Project.OpenAsync('):
-            self.assertEqual(operations.count(call), 1, call)       # only here, on the dispatched path
+            self.assertEqual(operations.count(call), 1, call)       # only in the UI-thread helpers
+        open_helper = operations[operations.index('private static async Task<Project> OpenProjectAtAsync'):]
+        open_helper = open_helper[:open_helper.index('\n        }')]
+        self.assertIn('await Project.OpenAsync(aprxPath)', open_helper)
+        create_helper = operations[operations.index('private static async Task<Project> CreateProjectAtAsync'):]
+        create_helper = create_helper[:create_helper.index('\n        }')]
+        self.assertIn('await Project.CreateAsync(settings)', create_helper)
+        self.assertIn('CreateNewProjectFolder = false', create_helper)
 
     def test_add_layer_accepts_relative_data_paths(self):
         """new Uri("data/a.shp") raises UriFormatException: local paths are made absolute first and
@@ -497,11 +511,12 @@ class AddinSourceContractTests(unittest.TestCase):
         options = read('AcademicLayoutBuilder.cs')
         for key in ('layout_name', 'map_name', 'locator_map_name', 'english', 'font', 'latin_font', 'title',
                     'legend_title', 'source_note', 'crs_note', 'frame_rect', 'data_extent', 'placements',
-                    'double_neatline', 'graticule', 'open_view'):
+                    'double_neatline', 'graticule', 'open_view', 'clear_existing'):
             self.assertIn('"%s"' % key, options, key)
         operations = csharp_method_source('AssembleAcademicLayoutAsync')
         self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', operations),
-                         ['layout', 'map', 'map_frame', 'elements_created', 'warnings', 'assembled'])
+                         ['layout', 'map', 'map_frame', 'elements_created', 'cleared_elements',
+                          'warnings', 'assembled'])
         # every requirement of the task is present in the builder
         for token in ('ElementFactory.Instance.CreateMapFrameElement', 'ElementFactory.Instance.CreateMapSurroundElement',
                       'ElementFactory.Instance.CreateTextGraphicElement', 'ElementFactory.Instance.CreateGraphicElement',
@@ -527,6 +542,67 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('CreateLayoutPaneAsync', csharp_method_source('AssembleAcademicLayoutAsync'))
         # no explicit 420 x 297 assumption: the frame and placements come from the request
         self.assertIn('"frame_rect", options.FrameRect', options)
+
+    def test_clear_existing_removes_old_elements_before_reassembly(self):
+        """v0.4.0-p1: the Gansu ghost-legend fix.  Both assembly endpoints default
+        clear_existing=true, delete the previous elements on the MCT before building, and report
+        how many were removed."""
+        academic = read('AcademicLayoutBuilder.cs')
+        multipanel = read('MultipanelLayoutBuilder.cs')
+        for source in (academic, multipanel):
+            self.assertIn('public bool ClearExisting { get; private set; } = true;', source)
+            self.assertIn('BridgeBody.Boolean(body, "clear_existing", true)', source)
+
+        operations = read('ProOperations.cs')
+        for method in ('AssembleAcademicLayoutAsync', 'AssembleMultipanelLayoutAsync'):
+            with self.subTest(method=method):
+                block = csharp_method_source(method)
+                self.assertIn('QueuedTask.Run<object>(', block)
+                clear_at = block.index('ClearLayoutElements(layout, options.ClearExisting)')
+                build_at = block.index('LayoutBuilder.Assemble(')
+                self.assertLess(clear_at, build_at, 'elements are cleared before the new assembly')
+                self.assertIn('["cleared_elements"] = cleared', block)
+
+        helper_start = operations.index('private static int ClearLayoutElements')
+        helper = operations[helper_start:operations.index('\n        }', helper_start)]
+        self.assertIn('if (!clearExisting)', helper)
+        self.assertIn('var existing = layout.Elements.ToList();', helper)
+        self.assertIn('if (existing.Count == 0)', helper)
+        self.assertIn('layout.DeleteElements(existing);', helper)
+        self.assertIn('return existing.Count;', helper)
+        self.assertIn('BridgeContract.Codes.LayoutAssembleFailed', helper)
+        # the helper is only reached from the two QueuedTask.Run methods
+        self.assertEqual(operations.count('ClearLayoutElements(layout, options.ClearExisting)'), 2)
+
+    def test_switch_project_is_explicit_and_compares_the_current_uri(self):
+        """v0.4.0-p1: switching projects is opt-in.  Without switch_project=true the open project
+        is never closed; an authorised switch compares Project.Current.URI, opens an existing .aprx
+        or creates it when allowed, and reports switched=true."""
+        block = csharp_method_source('EnsureProjectAsync')
+        self.assertIn('var switchProject = BridgeBody.Boolean(body, "switch_project", false);', block)
+        self.assertIn('if (switchProject && string.IsNullOrWhiteSpace(aprxPath))', block)
+        self.assertIn('switch_project=true requires aprx_path', block)
+        self.assertIn('var switched = false;', block)
+        self.assertIn('if (switchProject && targetPath != null && !IsCurrentProject(project, targetPath))', block)
+        self.assertIn('if (File.Exists(targetPath))', block)
+        self.assertIn('await OpenProjectAtAsync(targetPath)', block)
+        self.assertIn('await CreateProjectAtAsync(targetPath)', block)
+        self.assertIn('aprx_path does not exist: ', block)
+        self.assertIn('["switched"] = switched', block)
+        # the safety default: nothing switches without the explicit flag and a project check
+        self.assertNotIn('if (File.Exists(aprxPath', block)
+        self.assertNotIn('QueuedTask', block)
+        self.assertIn('OnUiThreadAsync(async () =>', block)
+
+        operations = read('ProOperations.cs')
+        helper_start = operations.index('private static bool IsCurrentProject')
+        helper = operations[helper_start:operations.index('\n        }', helper_start)]
+        self.assertIn('project.URI', helper)
+        self.assertIn('StringComparison.OrdinalIgnoreCase', helper)
+        normalize_start = operations.index('private static string NormalizeProjectPath')
+        normalize = operations[normalize_start:operations.index('\n        }', normalize_start)]
+        self.assertIn('uri.IsFile', normalize)
+        self.assertIn('Path.GetFullPath(text)', normalize)
 
     def test_telemetry_contract_and_token_redaction(self):
         telemetry = read('BridgeTelemetry.cs')
@@ -903,7 +979,7 @@ class AddinBuildTests(unittest.TestCase):
                 client.ensure_project()
             self.assertEqual(client.ensure_project(create_if_missing=True),
                              {'project_open': True, 'project_path': 'selfcheck_untitled.aprx',
-                              'opened': True, 'created': True})
+                              'opened': True, 'created': True, 'switched': False})
             self.assertEqual(client.create_map('Demo'),
                              {'map': 'Demo', 'created': True, 'clear_default_basemaps': True, 'maps': ['Demo']})
             with self.assertRaises(pb.BridgeCommandError) as caught:
@@ -991,13 +1067,21 @@ class AddinBuildTests(unittest.TestCase):
             status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic', assemble)
             assert_envelope(self, envelope, True)
             data = envelope['data']
-            self.assertEqual(sorted(data), ['assembled', 'elements_created', 'layout', 'map', 'map_frame',
-                                            'warnings'])
+            self.assertEqual(sorted(data), ['assembled', 'cleared_elements', 'elements_created', 'layout',
+                                            'map', 'map_frame', 'warnings'])
             self.assertEqual((data['layout'], data['map'], data['assembled']), ('Layout', 'Demo', True))
+            self.assertEqual(data['cleared_elements'], 0, 'a fresh layout has nothing to clear')
             self.assertIn('map_frame', data['elements_created'])
             self.assertIn('title', data['elements_created'])
             self.assertIn('legend', data['elements_created'])
             self.assertTrue(any('locator_map' in warning for warning in data['warnings']))
+            # re-assembling replaces the previous run instead of stacking a ghost legend on top
+            status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic', assemble)
+            self.assertEqual(envelope['data']['cleared_elements'], len(data['elements_created']))
+            status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic',
+                                           dict(assemble, clear_existing=False))
+            self.assertEqual(envelope['data']['cleared_elements'], 0, 'clear_existing=false keeps elements')
+            self.assertEqual(envelope['data']['elements_created'], data['elements_created'])
             status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic',
                                            dict(assemble, layout_name='Missing'))
             self.assertEqual((status, envelope['error']['code']), (404, 'LAYOUT_NOT_FOUND'))
@@ -1032,6 +1116,21 @@ class AddinBuildTests(unittest.TestCase):
             self.assertEqual(sorted(session), ['api_version', 'pid', 'port', 'started_at'])
             self.assertEqual(session['port'], host.port)
             self.assertEqual(session['pid'], host.process.pid)
+
+            # ---- explicit project switching (v0.4.0-p1) --------------------------------------
+            status, envelope = raw_request(host.port, 'POST', '/project/ensure',
+                                           {'aprx_path': 'selfcheck_switched.aprx',
+                                            'switch_project': True})
+            assert_envelope(self, envelope, True)
+            self.assertEqual((envelope['data']['switched'], envelope['data']['project_path']),
+                             (True, 'selfcheck_switched.aprx'))
+            status, envelope = raw_request(host.port, 'POST', '/project/ensure',
+                                           {'aprx_path': 'selfcheck_switched.aprx',
+                                            'switch_project': True})
+            self.assertFalse(envelope['data']['switched'], 'the same project is never reopened')
+            status, envelope = raw_request(host.port, 'POST', '/project/ensure',
+                                           {'switch_project': True})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
         self.assertFalse((state / 'session.json').exists(), 'the session file is removed when the bridge stops')
 
     def test_agent_identity_step_telemetry_and_diagnostics(self):

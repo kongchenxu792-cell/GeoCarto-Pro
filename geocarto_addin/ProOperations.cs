@@ -90,21 +90,72 @@ namespace GeoCartoBridge
 
         // ----------------------------------------------------------------------- project/ensure ----
         /// <summary>
-        /// Ensures a project is open.  A project that is already open is reported as it is, whatever
-        /// else the request says.  Only while Pro is on the start page does the request decide:
-        /// 409 <c>NO_OPEN_PROJECT</c> when neither <c>aprx_path</c> nor <c>create_if_missing</c> is
-        /// given, otherwise the project is created or opened on the Pro UI thread.
+        /// Ensures a project is open.  A project that is already open is reported as it is unless the
+        /// caller explicitly passes <c>switch_project=true</c> with a different <c>aprx_path</c>.  An
+        /// authorised switch opens the existing .aprx (or creates it when <c>create_if_missing=true</c>)
+        /// on the Pro UI thread and reports <c>switched=true</c>.  Only while Pro is on the start page
+        /// does the request decide: 409 <c>NO_OPEN_PROJECT</c> when neither <c>aprx_path</c> nor
+        /// <c>create_if_missing</c> is given, otherwise the project is created or opened.
         /// </summary>
         public Task<object> EnsureProjectAsync(JsonElement body)
         {
             var aprxPath = BridgeBody.OptionalText(body, "aprx_path");
             var createIfMissing = BridgeBody.Boolean(body, "create_if_missing", false);
+            var switchProject = BridgeBody.Boolean(body, "switch_project", false);
+            if (switchProject && string.IsNullOrWhiteSpace(aprxPath))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "switch_project=true requires aprx_path");
+            }
             return OnUiThreadAsync(async () =>
             {
                 var project = Project.Current;
                 var opened = false;
                 var created = false;
-                if (project == null)
+                var switched = false;
+                string? targetPath = null;
+                if (switchProject)
+                {
+                    try
+                    {
+                        targetPath = Path.GetFullPath(aprxPath!.Trim());
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "aprx_path is not a valid file path: " + ex.Message);
+                    }
+                }
+                if (switchProject && targetPath != null && !IsCurrentProject(project, targetPath))
+                {
+                    try
+                    {
+                        if (File.Exists(targetPath))
+                        {
+                            project = await OpenProjectAtAsync(targetPath);
+                            opened = true;
+                        }
+                        else if (createIfMissing)
+                        {
+                            project = await CreateProjectAtAsync(targetPath);
+                            created = true;
+                        }
+                        else
+                        {
+                            throw new BridgeException(404, BridgeContract.Codes.NotFound,
+                                                      "aprx_path does not exist: " + targetPath
+                                                      + "; pass create_if_missing=true to create and switch to it");
+                        }
+                        project = Project.Current;
+                        switched = true;
+                    }
+                    catch (Exception ex) when (!(ex is BridgeException))
+                    {
+                        throw new BridgeException(500, BridgeContract.Codes.ProjectFailed,
+                                                  "Project could not be switched: " + ex.Message);
+                    }
+                }
+                else if (project == null)
                 {
                     if (string.IsNullOrWhiteSpace(aprxPath) && !createIfMissing)
                     {
@@ -115,33 +166,12 @@ namespace GeoCartoBridge
                     {
                         if (createIfMissing)
                         {
-                            var settings = new CreateProjectSettings();
-                            if (!string.IsNullOrWhiteSpace(aprxPath))
-                            {
-                                settings.Name = Path.GetFileNameWithoutExtension(aprxPath);
-                                var folder = Path.GetDirectoryName(aprxPath);
-                                if (!string.IsNullOrEmpty(folder))
-                                {
-                                    settings.LocationPath = folder;
-                                    settings.CreateNewProjectFolder = false;
-                                }
-                            }
-                            var createdProject = await Project.CreateAsync(settings);
-                            if (createdProject == null)
-                            {
-                                throw new InvalidOperationException("Pro declined to create the project " + aprxPath);
-                            }
-                            project = createdProject;
+                            project = await CreateProjectAtAsync(aprxPath);
                             created = true;
                         }
                         else
                         {
-                            var openedProject = await Project.OpenAsync(aprxPath!);
-                            if (openedProject == null)
-                            {
-                                throw new InvalidOperationException("Pro could not open " + aprxPath);
-                            }
-                            project = openedProject;
+                            project = await OpenProjectAtAsync(aprxPath!);
                             opened = true;
                         }
                         project = Project.Current;
@@ -158,6 +188,7 @@ namespace GeoCartoBridge
                     ["project_path"] = ProjectPath(project),
                     ["opened"] = opened,
                     ["created"] = created,
+                    ["switched"] = switched,
                 };
             });
         }
@@ -804,6 +835,8 @@ namespace GeoCartoBridge
                         .FirstOrDefault(i => i.Name == options.LocatorMapName);
                     locator = locatorItem?.GetMap();
                 }
+                // Ghost legends from a previous run must never bleed through the new assembly.
+                var cleared = ClearLayoutElements(layout, options.ClearExisting);
                 var result = AcademicLayoutBuilder.Assemble(layout, map, locator, options);
                 if (locator == null && !string.IsNullOrWhiteSpace(options.LocatorMapName))
                 {
@@ -826,6 +859,7 @@ namespace GeoCartoBridge
                     ["map"] = map.Name,
                     ["map_frame"] = result.MapFrameName,
                     ["elements_created"] = result.Created,
+                    ["cleared_elements"] = cleared,
                     ["warnings"] = result.Warnings,
                     ["assembled"] = true,
                 };
@@ -924,6 +958,7 @@ namespace GeoCartoBridge
                     }
                 }
                 AcademicLayoutResult assembled;
+                var cleared = ClearLayoutElements(layout, options.ClearExisting);
                 try
                 {
                     assembled = MultipanelLayoutBuilder.Assemble(layout, maps, options);
@@ -954,6 +989,7 @@ namespace GeoCartoBridge
                     ["panels"] = options.Panels.Count,
                     ["map_frame"] = assembled.MapFrameName,
                     ["elements_created"] = assembled.Created,
+                    ["cleared_elements"] = cleared,
                     ["warnings"] = assembled.Warnings,
                     ["assembled"] = true,
                 };
@@ -1353,6 +1389,100 @@ namespace GeoCartoBridge
         {
             var path = project?.Path;
             return string.IsNullOrEmpty(path) ? null : path;
+        }
+
+        /// <summary>Open an existing .aprx.  Only ever called from the Pro UI thread.</summary>
+        private static async Task<Project> OpenProjectAtAsync(string aprxPath)
+        {
+            var openedProject = await Project.OpenAsync(aprxPath);
+            if (openedProject == null)
+            {
+                throw new InvalidOperationException("Pro could not open " + aprxPath);
+            }
+            return openedProject;
+        }
+
+        /// <summary>Create a project at <paramref name="aprxPath"/> (or Pro's default).  UI thread only.</summary>
+        private static async Task<Project> CreateProjectAtAsync(string? aprxPath)
+        {
+            var settings = new CreateProjectSettings();
+            if (!string.IsNullOrWhiteSpace(aprxPath))
+            {
+                settings.Name = Path.GetFileNameWithoutExtension(aprxPath);
+                var folder = Path.GetDirectoryName(aprxPath);
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    settings.LocationPath = folder;
+                    settings.CreateNewProjectFolder = false;
+                }
+            }
+            var createdProject = await Project.CreateAsync(settings);
+            if (createdProject == null)
+            {
+                throw new InvalidOperationException("Pro declined to create the project " + aprxPath);
+            }
+            return createdProject;
+        }
+
+        /// <summary>True when the open project already points at <paramref name="targetPath"/>.</summary>
+        private static bool IsCurrentProject(Project? project, string targetPath)
+        {
+            if (project == null)
+            {
+                return false;
+            }
+            var current = project.URI?.ToString();          // file URI or path, depending on the Pro build
+            return string.Equals(NormalizeProjectPath(current), NormalizeProjectPath(targetPath),
+                                 StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizeProjectPath(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return string.Empty;
+            }
+            var text = value!.Trim();
+            if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.IsFile)
+            {
+                text = uri.LocalPath;
+            }
+            try
+            {
+                return Path.GetFullPath(text);
+            }
+            catch (Exception)
+            {
+                return text;
+            }
+        }
+
+        /// <summary>
+        /// Delete every element of a layout when <c>clear_existing</c> is enabled.  Runs on the MCT
+        /// inside QueuedTask.Run, before the new elements are created, and returns the removed count
+        /// for the response's <c>cleared_elements</c>.
+        /// </summary>
+        private static int ClearLayoutElements(Layout layout, bool clearExisting)
+        {
+            if (!clearExisting)
+            {
+                return 0;
+            }
+            var existing = layout.Elements.ToList();
+            if (existing.Count == 0)
+            {
+                return 0;
+            }
+            try
+            {
+                layout.DeleteElements(existing);
+            }
+            catch (Exception ex)
+            {
+                throw new BridgeException(500, BridgeContract.Codes.LayoutAssembleFailed,
+                                          "Existing layout elements could not be cleared: " + ex.Message);
+            }
+            return existing.Count;
         }
 
         private static List<string> ItemNames<T>(Project project) where T : ArcGIS.Desktop.Core.Item

@@ -47,6 +47,7 @@ namespace GeoCartoBridge.SelfCheck
         private static readonly string[] Actions = { "clip", "project", "build_pyramids", "calculate_statistics" };
         private readonly Dictionary<string, List<Dictionary<string, object?>>> _maps = new(StringComparer.Ordinal);
         private readonly Dictionary<string, double[]> _layouts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _layoutElementCounts = new(StringComparer.Ordinal);
         private bool _projectOpen;
         private string? _projectPath;
 
@@ -78,8 +79,20 @@ namespace GeoCartoBridge.SelfCheck
         {
             var aprxPath = BridgeBody.OptionalText(body, "aprx_path");
             var create = BridgeBody.Boolean(body, "create_if_missing", false);
+            var switchProject = BridgeBody.Boolean(body, "switch_project", false);
+            if (switchProject && string.IsNullOrWhiteSpace(aprxPath))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "switch_project=true requires aprx_path");
+            }
             if (_projectOpen)
             {
+                if (switchProject && !string.IsNullOrWhiteSpace(aprxPath)
+                    && !string.Equals(aprxPath, _projectPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    _projectPath = aprxPath;
+                    return Task.FromResult(Result(true, false, false, true));
+                }
                 return Task.FromResult(Result(true, false, false));
             }
             if (string.IsNullOrEmpty(aprxPath) && !create)
@@ -400,12 +413,17 @@ namespace GeoCartoBridge.SelfCheck
             {
                 created.Add("north_arrow");
             }
+            var cleared = options.ClearExisting && _layoutElementCounts.TryGetValue(options.LayoutName, out var previous)
+                ? previous
+                : 0;
+            _layoutElementCounts[options.LayoutName] = created.Count;
             return Task.FromResult((object)new Dictionary<string, object?>
             {
                 ["layout"] = options.LayoutName,
                 ["map"] = options.MapName,
                 ["map_frame"] = "selfcheck_map_frame",
                 ["elements_created"] = created,
+                ["cleared_elements"] = cleared,
                 ["warnings"] = warnings,
                 ["assembled"] = true,
             });
@@ -437,18 +455,23 @@ namespace GeoCartoBridge.SelfCheck
             foreach (var sb in options.Scalebars) created.Add(sb.Name);
             foreach (var na in options.NorthArrows) created.Add(na.Name);
             for (var i = 0; i < options.ConnectorLines.Count; i++) created.Add("connector_" + (i + 1));
+            var cleared = options.ClearExisting && _layoutElementCounts.TryGetValue(options.LayoutName, out var previous)
+                ? previous
+                : 0;
+            _layoutElementCounts[options.LayoutName] = created.Count;
             return Task.FromResult((object)new Dictionary<string, object?>
             {
                 ["layout"] = options.LayoutName,
                 ["panels"] = options.Panels.Count,
                 ["map_frame"] = options.Panels[0].Name,
                 ["elements_created"] = created,
+                ["cleared_elements"] = cleared,
                 ["warnings"] = warnings,
                 ["assembled"] = true,
             });
         }
 
-        private object Result(bool open, bool opened, bool created)
+        private object Result(bool open, bool opened, bool created, bool switched = false)
         {
             return new Dictionary<string, object?>
             {
@@ -456,6 +479,7 @@ namespace GeoCartoBridge.SelfCheck
                 ["project_path"] = _projectPath,
                 ["opened"] = opened,
                 ["created"] = created,
+                ["switched"] = switched,
             };
         }
 

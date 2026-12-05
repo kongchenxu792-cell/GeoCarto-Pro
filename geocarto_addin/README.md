@@ -35,7 +35,7 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 | --- | --- | --- | --- |
 | GET | `/health` | 存活、Pro 版本、Add-In 版本、是否已打开工程 | `AUTH_FAILED` |
 | GET | `/status` | 工程路径、地图、布局、活动视图；停在启动页时 `project_open=false` | `AUTH_FAILED` |
-| POST | `/project/ensure` | 已有工程则直接返回；停在启动页时打开 `aprx_path` 或 `create_if_missing` 新建工程 | `NO_OPEN_PROJECT` (409) |
+| POST | `/project/ensure` | 已有工程则直接返回；停在启动页时打开 `aprx_path` 或 `create_if_missing` 新建工程；显式传入 `switch_project=true` 且 `aprx_path` 与当前工程不同时，在 Pro UI 线程切换工程 | `NO_OPEN_PROJECT` (409) |
 | POST | `/map/create` | `MapFactory.CreateMap`，可清默认底图，并在 UI 打开地图窗格 | `NO_OPEN_PROJECT` |
 | POST | `/map/add_layer` | `LayerFactory.CreateLayer`，`data_path` 支持相对路径、本机路径与 http(s) URL；支持 `layer_name`、`visible` | `MAP_NOT_FOUND` (404) |
 | POST | `/layout/create` | `LayoutFactory.CreateLayout`（毫米），`open_view` 时打开布局窗格 | `NO_OPEN_PROJECT` |
@@ -45,7 +45,7 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 | POST | `/layer/style` | 原生 CIM 分级 / 唯一值 / 空心边界符号 | `LAYER_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
 | POST | `/layout/assemble_academic` | 在指定布局上装配原生可拖改的学术要素，可带 `template_style` | `LAYOUT_NOT_FOUND` (404)、`MAP_NOT_FOUND` (404) |
 | POST | `/layout/save_template` | 用 `Layout.SaveAsFile` 把布局保存为 `.pagx`，返回真实字节数 | `LAYOUT_NOT_FOUND` (404)、`EXPORT_FAILED` (500) |
-| POST | `/layout/assemble_multipanel` | 装配多图框学术组合版面（三联研究区/双联引线/南海插图/多期网格，含外缘经纬网与多列图例） | `LAYOUT_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
+| POST | `/layout/assemble_multipanel` | 装配多图框学术组合版面（三联研究区/双联引线/南海插图/多期网格，含外缘经纬网与多列图例）；`clear_existing` 默认装配前清空旧元素 | `LAYOUT_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
 
 统一信封：`{"ok": bool, "api_version": "1.0", "data": ..., "error": {"code", "message"} | null, "elapsed_ms": number}`。
 通用错误码：`AUTH_FAILED` (401)、`INVALID_JSON` (400)、`INVALID_REQUEST` (400)、`NOT_FOUND` (404)、
@@ -78,13 +78,14 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 `layout_name`、`map_name`、`title` 必填；`locator_map_name`、`english`、`font`、`latin_font`、
 `legend_title`、`source_note`、`crs_note`、`frame_rect`（默认 `[25.8, 22.8, 368.4, 242.4]` 毫米）、
 `data_extent`、`placements`（`locator`/`legend`/`scalebar`/`north_arrow` 的 `{"rect":[x,y,w,h]}`）、
-`double_neatline`、`graticule`、`open_view` 可选；`template_style`（可选对象）支持 `scalebar_unit`
+`double_neatline`、`graticule`、`open_view`、`clear_existing`（默认 `true`，装配前先删除布局中已有元素，
+避免上一次的旧图例透出残影）可选；`template_style`（可选对象）支持 `scalebar_unit`
 （`kilometers`/`meters`）、`scalebar_divisions`、`scalebar_subdivisions`、`legend_show_layer_name`、
 `legend_show_heading`、`legend_title_pt`、`legend_item_pt`、`graticule_style`（`grid`/`ticks_only`/`none`）、
 `note_offset_mm`（默认 11.0）、`title_pt`、`title_offset_mm`、`neatline_outer_pt`、`neatline_inner_pt`、
 `neatline_gap_mm`。返回
-`{"layout","map","map_frame","elements_created","warnings","assembled":true}`；单个装饰件失败（例如中文版
-Pro 没有对应的 `ArcGIS 2D` Style 项）只写入 `warnings`，不影响主图框与其余要素。
+`{"layout","map","map_frame","elements_created","cleared_elements","warnings","assembled":true}`；单个装饰件失败
+（例如中文版 Pro 没有对应的 `ArcGIS 2D` Style 项）只写入 `warnings`，不影响主图框与其余要素。
 
 ## 实时状态与日志窗口
 

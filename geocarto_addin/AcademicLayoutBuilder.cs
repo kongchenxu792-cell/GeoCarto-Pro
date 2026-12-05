@@ -41,6 +41,8 @@ namespace GeoCartoBridge
         public bool DoubleNeatline { get; private set; } = true;
         public bool Graticule { get; private set; } = true;
         public bool OpenView { get; private set; } = true;
+        /// <summary>Delete the layout's existing elements before assembling (default true).</summary>
+        public bool ClearExisting { get; private set; } = true;
 
         // ---- template_style (all optional, scientific-journal defaults) --------------------------
         public string ScalebarUnit { get; private set; } = "kilometers";
@@ -80,6 +82,7 @@ namespace GeoCartoBridge
                 DoubleNeatline = BridgeBody.Boolean(body, "double_neatline", true),
                 Graticule = BridgeBody.Boolean(body, "graticule", true),
                 OpenView = BridgeBody.Boolean(body, "open_view", true),
+                ClearExisting = BridgeBody.Boolean(body, "clear_existing", true),
                 LegendTitle = BridgeBody.OptionalText(body, "legend_title"),
                 SourceNote = BridgeBody.OptionalText(body, "source_note"),
                 CrsNote = BridgeBody.OptionalText(body, "crs_note"),

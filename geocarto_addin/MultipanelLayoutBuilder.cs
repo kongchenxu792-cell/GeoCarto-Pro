@@ -61,6 +61,8 @@ namespace GeoCartoBridge
         public double[]? OuterNeatlineRect { get; private set; }
         public bool DoubleNeatline { get; private set; }
         public bool OpenView { get; private set; } = true;
+        /// <summary>Delete the layout's existing elements before assembling (default true).</summary>
+        public bool ClearExisting { get; private set; } = true;
         public double TitlePt { get; private set; } = 22.0;
         public double HeadingPt { get; private set; } = 13.0;
         public double LegendTitlePt { get; private set; } = 11.5;
@@ -90,6 +92,7 @@ namespace GeoCartoBridge
                 CrsNote = BridgeBody.OptionalText(body, "crs_note"),
                 DoubleNeatline = BridgeBody.Boolean(body, "double_neatline", false),
                 OpenView = BridgeBody.Boolean(body, "open_view", true),
+                ClearExisting = BridgeBody.Boolean(body, "clear_existing", true),
                 HeadingPt = BridgeBody.PositiveNumber(body, "heading_pt", 13.0),
             };
             var font = BridgeBody.OptionalText(body, "font");
