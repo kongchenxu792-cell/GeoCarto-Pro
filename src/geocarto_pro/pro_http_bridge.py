@@ -1310,6 +1310,23 @@ class MockProBridgeServer:
         activity = None
         status, ok, error_code = 500, False, 'MOCK_INTERNAL_ERROR'
         warnings = []
+        recorded = False
+
+        def finish_telemetry():
+            nonlocal recorded
+            if recorded:
+                return
+            recorded = True
+            if activity is not None:
+                with self._telemetry_lock:
+                    if self._current_activity is activity:
+                        self._current_activity = None
+            diagnostic = _diagnostic_for(None if ok else error_code, warnings)
+            self._record_request(
+                method, path, status, (time.perf_counter() - started) * 1000.0, ok,
+                error_code, step_desc=step_desc, agent_name=agent_name or self.agent_name,
+                diagnostic=diagnostic)
+
         try:
             if path != '/status':
                 activity = {
@@ -1342,6 +1359,7 @@ class MockProBridgeServer:
                 if method == 'POST':
                     self._drain_body(handler)
                 if raw_body is not None:
+                    finish_telemetry()
                     self._send_raw(handler, status, raw_body)
                     return
                 raise _MockError(status, code, message)
@@ -1349,26 +1367,23 @@ class MockProBridgeServer:
             data = self._route(method, path, body)
             if isinstance(data, dict) and isinstance(data.get('warnings'), (list, tuple)):
                 warnings = list(data['warnings'])
-            self._send_envelope(handler, 200, True, data, None, started)
             status, ok, error_code = 200, True, None
+            # Commit telemetry before writing the response so sequential client calls observe
+            # deterministic recent_logs ordering even on sub-millisecond loopback requests.
+            finish_telemetry()
+            self._send_envelope(handler, 200, True, data, None, started)
         except _MockError as exc:
+            status, ok, error_code = exc.status, False, exc.code
+            finish_telemetry()
             self._send_envelope(handler, exc.status, False, None,
                                 {'code': exc.code, 'message': exc.message}, started)
-            status, ok, error_code = exc.status, False, exc.code
         except Exception as exc:  # never let an unexpected mock bug kill the telemetry/handler
+            status, ok, error_code = 500, False, 'MOCK_INTERNAL_ERROR'
+            finish_telemetry()
             self._send_envelope(handler, 500, False, None,
                                 {'code': 'MOCK_INTERNAL_ERROR', 'message': str(exc)}, started)
-            status, ok, error_code = 500, False, 'MOCK_INTERNAL_ERROR'
         finally:
-            if activity is not None:
-                with self._telemetry_lock:
-                    if self._current_activity is activity:
-                        self._current_activity = None
-            diagnostic = _diagnostic_for(None if ok else error_code, warnings)
-            self._record_request(
-                method, path, status, (time.perf_counter() - started) * 1000.0, ok,
-                error_code, step_desc=step_desc, agent_name=agent_name or self.agent_name,
-                diagnostic=diagnostic)
+            finish_telemetry()
 
     def _route(self, method, path, body):
         if method == 'GET':

@@ -753,15 +753,15 @@ class EngineCacheTests(unittest.TestCase):
         self.assertEqual(engine.cache_stats()['file_count'], 1)
         self.assertEqual(list(self.tmp.glob('*.tmp*')), [])
 
+    @unittest.skipUnless(HAS_GDAL, 'osgeo.gdal is required to validate raster cache files')
     def test_non_raster_cache_file_is_rebuilt_when_validation_is_on(self):
         outcomes = [search_response(feature('tile', HREF)), token_response()]
         clip = RecordingClip(b'this is not a tiff at all')
-        engine, client, _ = make_engine(outcomes * 2, self.tmp, clip=clip, validate_raster=HAS_GDAL)
+        engine, client, _ = make_engine(outcomes * 2, self.tmp, clip=clip, validate_raster=True)
         self.assertEqual(engine.fetch('dem', BBOX)['status'], 'cloud_fetched')
         self.assertEqual(engine.fetch('dem', BBOX)['status'], 'cloud_fetched')
         self.assertEqual(len(clip.calls), 2)
-        if HAS_GDAL:
-            self.assertFalse(cde.raster_looks_valid(clip.calls[0]['output_path']))
+        self.assertFalse(cde.raster_looks_valid(clip.calls[0]['output_path']))
 
     def test_prune_cache_evicts_least_recently_used_first(self):
         outcomes = [search_response(feature('t', HREF)), token_response()]
