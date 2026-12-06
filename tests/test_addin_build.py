@@ -1,7 +1,7 @@
 """Tests for the GeoCarto HTTP Bridge ArcGIS Pro Add-In (T07 / T11 / T13).
 
 Two layers:
-- source/contract tests (always run): project file, DAML, the twelve endpoints, error codes, request
+- source/contract tests (always run): project file, DAML, the fourteen endpoints, error codes, request
   and response fields, agent telemetry, security rules, absence of any trace of the previous plug-in;
 - build tests (run when dotnet, PowerShell and ArcGIS Pro are installed): build_addin.ps1 must compile
   with 0 warnings / 0 errors, the .esriAddinX must have the documented structure, and the real C#
@@ -40,10 +40,11 @@ METHOD_TO_ENDPOINT = {
     'StyleLayerAsync': 'style_layer', 'AssembleAcademicLayoutAsync': 'assemble_academic',
     'SaveLayoutTemplateAsync': 'save_layout_template',
     'AssembleMultipanelLayoutAsync': 'assemble_multipanel',
+    'TweakLayoutElementAsync': 'tweak_element',
 }
 POST_PATHS = ['/arcpy/run', '/layer/style', '/layout/assemble_academic', '/layout/assemble_multipanel',
-              '/layout/create', '/layout/export', '/layout/save_template', '/map/add_layer',
-              '/map/create', '/project/ensure', '/project/save']
+              '/layout/create', '/layout/export', '/layout/save_template', '/layout/tweak_element',
+              '/map/add_layer', '/map/create', '/project/ensure', '/project/save']
 LEGACY_ENDPOINTS = ('health', 'status', 'ensure_project', 'create_map', 'add_layer', 'create_layout',
                     'export_layout', 'save_project', 'run_arcpy')
 SDK_REFERENCES = {
@@ -74,13 +75,17 @@ def mock_data_keys():
     with pb.MockProBridgeServer(maps=['Demo'], layouts=['Layout'], aprx_path='mock.aprx',
                                 write_output=False) as mock:
         client = pb.ProHttpBridgeClient(port=mock.port)
+        created_layout = client.create_layout('Layout')
+        client.assemble_academic_layout('Layout', 'Demo', 'Mock title', open_view=False)
+        tweaked = client.tweak_layout_element('Layout', 'title', dx_mm=1.0)
         return {
             'health': client.health(),
             'status': client.status(),
             'ensure_project': client.ensure_project('C:/projects/mock.aprx'),
             'create_map': client.create_map('Demo'),
             'add_layer': client.add_layer('Demo', 'C:/data/a.shp', 'A'),
-            'create_layout': client.create_layout('Layout'),
+            'create_layout': created_layout,
+            'tweak_element': tweaked,
             'export_layout': client.export_layout('Layout', 'C:/temp/x.png'),
             'save_project': client.save_project(),
             'run_arcpy': client.run_arcpy_step('clip', {}),
@@ -300,7 +305,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('internal sealed class GeoCartoModule : Module', read('GeoCartoModule.cs'))
         self.assertIn('internal sealed class StatusButton : Button', read('StatusButton.cs'))
 
-    def test_thirteen_endpoints_and_the_original_nine_stay_verbatim(self):
+    def test_fourteen_endpoints_and_the_original_nine_stay_verbatim(self):
         contract = read('BridgeContract.cs')
         self.assertIn('public const string ApiVersion = "1.0";', contract)
         self.assertIn('public const string AddInVersion = "0.4.0";', contract)
@@ -308,8 +313,8 @@ class AddinSourceContractTests(unittest.TestCase):
         posts = set(re.findall(r'"(/[a-z_/]+)"', contract[contract.index('PostEndpoints ='):contract.index('public static class Codes')]))
         self.assertEqual(gets, {'/health', '/status'})
         self.assertEqual(sorted(posts), POST_PATHS)
-        self.assertEqual(len(posts | gets), 13)
-        # Both C# and Python now expose all thirteen endpoints identically.
+        self.assertEqual(len(posts | gets), 14)
+        # Both C# and Python now expose all fourteen endpoints identically.
         python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
         python_paths = set(re.findall(r"'(/[a-z_/]+)'", python[python.index('def _route'):python.index('# --- endpoint state')]))
         self.assertEqual(python_paths, posts | gets)
@@ -318,9 +323,10 @@ class AddinSourceContractTests(unittest.TestCase):
             self.assertIn('_executor.%s(' % method, server, '%s is routed' % method)
         self.assertIn('_executor.SaveLayoutTemplateAsync(body)', server)
         self.assertIn('_executor.AssembleMultipanelLayoutAsync(body)', server)
+        self.assertIn('_executor.TweakLayoutElementAsync(body)', server)
         interface = read('IProOperationExecutor.cs')
-        self.assertEqual(len(re.findall(r'Task<object> \w+Async\(', interface)), 13)
-        self.assertEqual(len(METHOD_TO_ENDPOINT), 13)
+        self.assertEqual(len(re.findall(r'Task<object> \w+Async\(', interface)), 14)
+        self.assertEqual(len(METHOD_TO_ENDPOINT), 14)
 
     def test_error_codes_match_the_python_mock(self):
         contract = read('BridgeContract.cs')
@@ -328,13 +334,15 @@ class AddinSourceContractTests(unittest.TestCase):
         python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
         mock_codes = set(re.findall(r"_MockError\(\d+, '([A-Z_]+)'", python)) | {'AUTH_FAILED'}
         self.assertTrue(mock_codes <= codes, mock_codes - codes)
-        for code in ('NO_OPEN_PROJECT', 'MAP_NOT_FOUND', 'LAYOUT_NOT_FOUND', 'UNSUPPORTED_ACTION'):
+        for code in ('NO_OPEN_PROJECT', 'MAP_NOT_FOUND', 'LAYOUT_NOT_FOUND', 'ELEMENT_NOT_FOUND',
+                     'UNSUPPORTED_ACTION'):
             self.assertIn(code, codes)
         operations = read('ProOperations.cs')
         server = read('HttpBridgeServer.cs')
         self.assertRegex(operations, r'409,\s*BridgeContract\.Codes\.NoOpenProject')
         self.assertRegex(operations, r'404,\s*BridgeContract\.Codes\.MapNotFound')
         self.assertRegex(operations, r'404,\s*BridgeContract\.Codes\.LayoutNotFound')
+        self.assertRegex(operations, r'404,\s*BridgeContract\.Codes\.ElementNotFound')
         self.assertRegex(operations, r'400,\s*BridgeContract\.Codes\.UnsupportedAction')
         self.assertRegex(server, r'401,\s*BridgeContract\.Codes\.AuthFailed')
         self.assertRegex(server, r'404,\s*BridgeContract\.Codes\.NotFound')
@@ -374,7 +382,8 @@ class AddinSourceContractTests(unittest.TestCase):
         operations = read('ProOperations.cs') + read('AcademicLayoutBuilder.cs') + read('MultipanelLayoutBuilder.cs')
         for key in ('aprx_path', 'create_if_missing', 'switch_project', 'name', 'clear_default_basemaps',
                     'map_name', 'data_path', 'clear_existing', 'layer_name', 'visible', 'width_mm',
-                    'height_mm', 'open_view', 'layout_name', 'output_path', 'dpi', 'action', 'params'):
+                    'height_mm', 'open_view', 'layout_name', 'element_name', 'dx_mm', 'text',
+                    'include_background', 'output_path', 'dpi', 'action', 'params'):
             self.assertIn('"%s"' % key, operations, key)
 
     def test_security_rules_are_implemented(self):
@@ -604,6 +613,94 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('uri.IsFile', normalize)
         self.assertIn('Path.GetFullPath(text)', normalize)
 
+    def test_tweak_element_endpoint_contract(self):
+        """T20: /layout/tweak_element nudges one existing element without re-assembling the page."""
+        contract = read('BridgeContract.cs')
+        self.assertIn('"/layout/tweak_element"', contract)
+        self.assertIn('public const string ElementNotFound = "ELEMENT_NOT_FOUND";', contract)
+        operations = csharp_method_source('TweakLayoutElementAsync')
+        self.assertIn('QueuedTask.Run<object>(', operations)
+        self.assertNotIn('OnUiThreadAsync', operations)
+        self.assertIn('layout.FindElement(elementName)', operations)
+        self.assertIn('BridgeContract.Codes.ElementNotFound', operations)
+        self.assertIn('at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, text, visible is required',
+                      operations)
+        for call in ('element.SetWidth(', 'element.SetHeight(', 'element.SetX(', 'element.SetY(',
+                     'element.SetVisible(', 'textElement.SetTextProperties(', 'background.SetX(',
+                     'background.SetY(', 'background.SetVisible('):
+            self.assertIn(call, operations, call)
+        self.assertIn('elementName + "_background"', operations)
+        self.assertIn('elementName + "_bg"', operations)
+        self.assertIn('BridgeBody.Boolean(body, "include_background", true)', operations)
+        self.assertIn('width_mm and height_mm must be positive', operations)
+        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', operations),
+                         ['layout', 'element', 'x_mm', 'y_mm', 'width_mm', 'height_mm',
+                          'visible', 'text', 'tweaked'])
+        # the contract is mirrored by the Python client and the mock
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn('def tweak_layout_element(', python)
+        self.assertIn("'/layout/tweak_element'", python)
+        self.assertIn("'ELEMENT_NOT_FOUND'", python)
+
+    def test_multipanel_legend_clears_bottom_graticule(self):
+        """T20: a bottom shared legend keeps >= 6 mm from the frame's longitude labels."""
+        builder = read('MultipanelLayoutBuilder.cs')
+        self.assertIn('LegendFrameClearanceMm = 6.0', builder)
+        self.assertIn('ClearOfFrameGraticule(mf, leg.Rect', builder)
+        self.assertIn('frame.GetBounds(true)', builder)
+        self.assertIn('bounds.YMin - LegendFrameClearanceMm', builder)
+        self.assertIn('newY = 0.0', builder)
+        self.assertIn('graticule clearance is only', builder)
+        # the adjusted rect feeds both the white card and the inner legend frame
+        self.assertIn('CreateGraphicElement(layout, Rect(legendRect)', builder)
+        self.assertIn('legendRect[0] + 3.5', builder)
+        self.assertLess(builder.index('var legendRect = ClearOfFrameGraticule'),
+                        builder.index('CreateGraphicElement(layout, Rect(legendRect)'))
+
+    def test_console_copies_mcp_config_without_leaking_token(self):
+        """T20: the console button derives the Pro Python path and never copies the real token."""
+        window = read('BridgeConsoleWindow.cs')
+        self.assertIn('Button("复制 MCP 配置"', window)
+        self.assertIn('BuildMcpConfigJson(', window)
+        self.assertIn('Clipboard.SetText(BuildMcpConfigJson', window)
+        self.assertIn('<YOUR_GEOCARTO_BRIDGE_TOKEN>', window)
+        self.assertIn('BridgeContract.PortVariable', window)
+        self.assertIn('arcgispro-py3', window)
+        self.assertIn('"mcpServers"', window)
+        for client in ('Cursor', 'Claude Code', 'Codex', 'Trae', 'Cherry Studio'):
+            self.assertIn(client, window)
+        self.assertIn('_server.TokenRequired', window)
+        self.assertNotIn('Encoding.UTF8.GetString', window)
+        self.assertNotIn('_server.Token', window.replace('_server.TokenRequired', ''))
+
+    def test_python_client_and_mock_implement_tweak_element(self):
+        with pb.MockProBridgeServer(maps=['Demo'], layouts=['Layout'], aprx_path='mock.aprx',
+                                    write_output=False) as mock:
+            client = pb.ProHttpBridgeClient(port=mock.port)
+            client.assemble_academic_layout('Layout', 'Demo', 'Mock title', open_view=False,
+                                            placements={'legend': {'rect': [300.0, 20.0, 68.0, 72.0]}})
+            result = client.tweak_layout_element('Layout', 'legend', dx_mm=2.5, dy_mm=-1.0)
+            self.assertEqual((result['x_mm'], result['y_mm']), (302.5, 19.0))
+            self.assertTrue(result['tweaked'])
+            self.assertEqual(mock.layout_elements['Layout']['legend_background']['x'], 302.5)
+            texted = client.tweak_layout_element('Layout', 'title', text='新标题', visible=False)
+            self.assertEqual((texted['text'], texted['visible']), ('新标题', False))
+            client.assemble_multipanel_layout(
+                'Layout',
+                [{'name': 'panel_1', 'map_name': 'Demo', 'rect': [10.0, 150.0, 180.0, 120.0]}],
+                legends=[{'name': 'shared_legend', 'map_frame_name': 'panel_1',
+                          'rect': [10.0, 20.0, 180.0, 40.0]}],
+                open_view=False)
+            moved = client.tweak_layout_element('Layout', 'shared_legend', dx_mm=1.5)
+            self.assertEqual(moved['x_mm'], 11.5)
+            self.assertEqual(mock.layout_elements['Layout']['shared_legend_bg']['x'], 11.5)
+            with self.assertRaises(ValueError):
+                client.tweak_layout_element('Layout', 'legend')
+            with self.assertRaises(pb.BridgeCommandError) as caught:
+                client.tweak_layout_element('Layout', 'missing', dx_mm=1.0)
+            self.assertEqual((caught.exception.code, caught.exception.http_status),
+                             ('ELEMENT_NOT_FOUND', 404))
+
     def test_telemetry_contract_and_token_redaction(self):
         telemetry = read('BridgeTelemetry.cs')
         self.assertIn('public const int Capacity = 200;', telemetry)
@@ -674,9 +771,11 @@ class AddinSourceContractTests(unittest.TestCase):
         host = read('selfcheck/Host.cs')
         for signature in ('public Task<object> StyleLayerAsync(JsonElement body)',
                           'public Task<object> AssembleAcademicLayoutAsync(JsonElement body)',
-                          'public Task<object> SaveLayoutTemplateAsync(JsonElement body)'):
+                          'public Task<object> SaveLayoutTemplateAsync(JsonElement body)',
+                          'public Task<object> TweakLayoutElementAsync(JsonElement body)'):
             self.assertIn(signature, host)
         self.assertIn('BridgeContract.Codes.LayerNotFound', host)
+        self.assertIn('BridgeContract.Codes.ElementNotFound', host)
         self.assertIn('BridgeBody.UniqueValues(body, "unique_values")', host)
         self.assertIn('AcademicLayoutOptions.Parse(body)', host)
         self.assertIn('locator_map: map', host)
@@ -711,7 +810,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('catch (Exception)', block)
         self.assertIn('text = raw.Trim();', block)
 
-    def test_twelve_chinese_step_names_are_built_in(self):
+    def test_fourteen_chinese_step_names_are_built_in(self):
         telemetry = read('BridgeTelemetry.cs')
         expected = {
             '/health': '检查桥接服务健康状态',
@@ -726,16 +825,19 @@ class AddinSourceContractTests(unittest.TestCase):
             '/layer/style': '渲染图层学术符号',
             '/layout/assemble_academic': '装配学术版面（图廓/经纬网/图例/比例尺）',
             '/layout/save_template': '保存 .pagx 学术布局模板',
+            '/layout/assemble_multipanel': '装配多图框学术组合版面（三联/双联/多期网格）',
+            '/layout/tweak_element': '微调布局元素（平移/尺寸/文本/显隐）',
         }
-        self.assertEqual(len(expected), 12)
+        self.assertEqual(len(expected), 14)
         for path, label in expected.items():
             self.assertIn('case "%s": return "%s";' % (path, label), telemetry, path)
         self.assertIn('DefaultStepDesc(string path)', telemetry)
 
     def test_error_codes_have_chinese_troubleshooting_hints(self):
         telemetry = read('BridgeTelemetry.cs')
-        for code in ('NoOpenProject', 'MapNotFound', 'LayerNotFound', 'LayoutNotFound', 'AuthFailed',
-                     'StyleFailed', 'ExportFailed', 'InvalidRequest', 'LayoutAssembleFailed'):
+        for code in ('NoOpenProject', 'MapNotFound', 'LayerNotFound', 'LayoutNotFound',
+                     'ElementNotFound', 'AuthFailed', 'StyleFailed', 'ExportFailed',
+                     'InvalidRequest', 'LayoutAssembleFailed'):
             self.assertIn('case BridgeContract.Codes.%s:' % code, telemetry, code)
         self.assertIn('Diagnose(string? errorCode, string? message)', telemetry)
         self.assertIn('DiagnoseWarnings(IEnumerable<string>? warnings)', telemetry)
@@ -863,7 +965,7 @@ class AddinSourceContractTests(unittest.TestCase):
         readme = read('README.md')
         for path in ['/health', '/status', '/project/ensure', '/map/create', '/map/add_layer', '/layout/create',
                      '/layout/export', '/project/save', '/arcpy/run', '/layer/style',
-                     '/layout/assemble_academic']:
+                     '/layout/assemble_academic', '/layout/assemble_multipanel', '/layout/tweak_element']:
             self.assertIn(path, readme)
         for code in ('AUTH_FAILED', 'NO_OPEN_PROJECT', 'MAP_NOT_FOUND', 'LAYER_NOT_FOUND', 'LAYOUT_NOT_FOUND',
                      'UNSUPPORTED_ACTION'):
@@ -1085,6 +1187,7 @@ class AddinBuildTests(unittest.TestCase):
                                            dict(assemble, clear_existing=False))
             self.assertEqual(envelope['data']['cleared_elements'], 0, 'clear_existing=false keeps elements')
             self.assertEqual(envelope['data']['elements_created'], data['elements_created'])
+
             status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic',
                                            dict(assemble, layout_name='Missing'))
             self.assertEqual((status, envelope['error']['code']), (404, 'LAYOUT_NOT_FOUND'))
@@ -1098,6 +1201,31 @@ class AddinBuildTests(unittest.TestCase):
                                            dict(assemble, frame_rect=[0, 0, 0, 10]))
             self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
 
+            # ---- endpoint 12: /layout/tweak_element -------------------------------------------
+            status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
+                                           {'layout_name': 'Layout', 'element_name': 'title',
+                                            'dx_mm': 4.0, 'dy_mm': -2.0, 'text': '热修标题',
+                                            'visible': False})
+            assert_envelope(self, envelope, True)
+            tweaked = envelope['data']
+            self.assertEqual(sorted(tweaked), ['element', 'height_mm', 'layout', 'text', 'tweaked',
+                                               'visible', 'width_mm', 'x_mm', 'y_mm'])
+            self.assertEqual((tweaked['layout'], tweaked['element'], tweaked['text'], tweaked['visible']),
+                             ('Layout', 'title', '热修标题', False))
+            status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
+                                           {'layout_name': 'Layout', 'element_name': 'legend', 'dx_mm': 3.0})
+            assert_envelope(self, envelope, True)
+            self.assertAlmostEqual(envelope['data']['x_mm'], 323.2)     # 320.2 placement + 3 mm
+            status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
+                                           {'layout_name': 'Layout', 'element_name': 'missing', 'dx_mm': 1.0})
+            self.assertEqual((status, envelope['error']['code']), (404, 'ELEMENT_NOT_FOUND'))
+            status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
+                                           {'layout_name': 'Layout', 'element_name': 'title'})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
+            status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
+                                           {'layout_name': 'Missing', 'element_name': 'title', 'dx_mm': 1.0})
+            self.assertEqual((status, envelope['error']['code']), (404, 'LAYOUT_NOT_FOUND'))
+
             # ---- telemetry seen through GET /status -----------------------------------------
             final = client.status()
             self.assertGreaterEqual(final['requests_total'], 20)
@@ -1107,7 +1235,7 @@ class AddinBuildTests(unittest.TestCase):
             self.assertEqual(sorted(newest), ['agent_name', 'diagnostic', 'elapsed_ms', 'error_code', 'method',
                                               'ok', 'path', 'status', 'step_desc', 'summary', 'timestamp'])
             # the record of this very /status call is written after the envelope is built
-            self.assertEqual((newest['method'], newest['path']), ('POST', '/layout/assemble_academic'))
+            self.assertEqual((newest['method'], newest['path']), ('POST', '/layout/tweak_element'))
             self.assertGreaterEqual(len(final['recent_logs']), 1)
             self.assertTrue(all(item['path'].startswith('/') for item in final['recent_logs']))
             log_text = (state / 'bridge.log').read_text(encoding='utf-8')

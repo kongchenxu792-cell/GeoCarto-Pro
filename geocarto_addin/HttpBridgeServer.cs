@@ -375,6 +375,7 @@ namespace GeoCartoBridge
                 "/layout/assemble_academic" => await _executor.AssembleAcademicLayoutAsync(body).ConfigureAwait(false),
                 "/layout/save_template" => await _executor.SaveLayoutTemplateAsync(body).ConfigureAwait(false),
                 "/layout/assemble_multipanel" => await _executor.AssembleMultipanelLayoutAsync(body).ConfigureAwait(false),
+                "/layout/tweak_element" => await _executor.TweakLayoutElementAsync(body).ConfigureAwait(false),
                 _ => await _executor.RunArcpyAsync(body).ConfigureAwait(false),
             };
             return (200, data);

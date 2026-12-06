@@ -7,7 +7,7 @@ The protocol is intentionally small and transparent: every response is a JSON en
 
 The client only permits loopback hosts (``127.0.0.1``, ``localhost``, ``::1``) so a mistaken
 configuration can never send Pro commands to a LAN or Internet address.  ``MockProBridgeServer``
-implements the same eleven endpoints over a real ``ThreadingHTTPServer`` bound to
+implements the same fourteen endpoints over a real ``ThreadingHTTPServer`` bound to
 ``127.0.0.1:0``, which makes the whole protocol testable offline and leaves no listening socket
 or worker thread behind after ``with`` exits.
 """
@@ -85,6 +85,7 @@ DEFAULT_STEP_DESCRIPTIONS = {
     '/layout/create': '创建学术版面',
     '/layout/assemble_academic': '装配学术版面',
     '/layout/assemble_multipanel': '装配多图框学术版面',
+    '/layout/tweak_element': '微调布局元素',
     '/layout/export': '导出出版级图件',
     '/layout/save_template': '保存版面模板',
     '/project/save': '保存工程',
@@ -94,6 +95,7 @@ ERROR_DIAGNOSTICS = {
     'MAP_NOT_FOUND': '目标地图不存在，请确认地图名称或先创建地图。',
     'LAYER_NOT_FOUND': '目标图层不存在，请确认图层名称或先加载数据。',
     'LAYOUT_NOT_FOUND': '目标布局不存在，请确认布局名称或先创建布局。',
+    'ELEMENT_NOT_FOUND': '目标布局元素不存在，请先装配版面并核对 element_name（如 title / legend / scalebar / north_arrow / locator_frame）。',
     'AUTH_FAILED': '桥接令牌不匹配，请检查 GEOCARTO_BRIDGE_TOKEN 与客户端 token。',
     'STYLE_FAILED': '图层符号化失败，请检查分级断点、颜色数量与图层类型。',
     'EXPORT_FAILED': '版面导出失败，请检查输出路径权限、文件占用与磁盘空间。',
@@ -725,7 +727,7 @@ class ProHttpBridgeClient:
                                      code='HTTP_%s' % status, http_status=status, envelope=payload)
         return payload.get('data')
 
-    # --- eleven live UI endpoints ------------------------------------------------------------
+    # --- twelve live UI endpoints ------------------------------------------------------------
     def health(self, step_desc=None):
         """``GET /health``: bridge and Add-In liveness/version information."""
         return self._request('GET', '/health', step_desc=step_desc)
@@ -970,6 +972,50 @@ class ProHttpBridgeClient:
         }
         return self._request('POST', '/layout/assemble_multipanel', body, step_desc=step_desc)
 
+    def tweak_layout_element(self, layout_name, element_name, dx_mm=None, dy_mm=None,
+                             x_mm=None, y_mm=None, width_mm=None, height_mm=None,
+                             text=None, visible=None, include_background=True, step_desc=None):
+        """``POST /layout/tweak_element``: nudge one existing element without re-assembling.
+
+        ``dx_mm``/``dy_mm`` move the element relatively, ``x_mm``/``y_mm``/``width_mm``/``height_mm``
+        place or resize it absolutely, ``text`` rewrites a text element and ``visible`` toggles it.
+        At least one of those fields is required.  ``include_background`` (default true) mirrors a
+        relative move and the visibility onto an existing ``<element_name>_background`` box.
+        """
+        if not isinstance(layout_name, str) or not layout_name.strip():
+            raise ValueError('layout_name must be a non-empty string')
+        if not isinstance(element_name, str) or not element_name.strip():
+            raise ValueError('element_name must be a non-empty string')
+        if not isinstance(include_background, bool):
+            raise ValueError('include_background must be a boolean')
+        payload = {
+            'layout_name': layout_name.strip(),
+            'element_name': element_name.strip(),
+            'include_background': include_background,
+        }
+        for key, value in (('dx_mm', dx_mm), ('dy_mm', dy_mm), ('x_mm', x_mm), ('y_mm', y_mm),
+                           ('width_mm', width_mm), ('height_mm', height_mm)):
+            if value is None:
+                continue
+            if not _is_number(value):
+                raise ValueError('%s must be a finite number' % key)
+            payload[key] = float(value)
+        if (width_mm is not None and width_mm <= 0) or (height_mm is not None and height_mm <= 0):
+            raise ValueError('width_mm and height_mm must be positive')
+        if text is not None:
+            if not isinstance(text, str):
+                raise ValueError('text must be a string or None')
+            payload['text'] = text
+        if visible is not None:
+            if not isinstance(visible, bool):
+                raise ValueError('visible must be a boolean or None')
+            payload['visible'] = visible
+        if not any(key in payload for key in ('dx_mm', 'dy_mm', 'x_mm', 'y_mm',
+                                              'width_mm', 'height_mm', 'text', 'visible')):
+            raise ValueError('at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, '
+                             'text, visible is required')
+        return self._request('POST', '/layout/tweak_element', payload, step_desc=step_desc)
+
     def save_layout_template(self, layout_name, output_path, step_desc=None):
         """``POST /layout/save_template``: export a live layout as a reusable ``.pagx`` template."""
         if not isinstance(layout_name, str) or not layout_name.strip():
@@ -1062,8 +1108,70 @@ class _MockBridgeHandler(BaseHTTPRequestHandler):
         self._dispatch('POST')
 
 
+def _mock_element(rect=None, width=60.0, height=30.0, text=None, is_text=False):
+    """In-memory layout element used by the mock /layout/tweak_element route."""
+    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+        x, y, w, h = (float(value) for value in rect)
+    else:
+        x, y, w, h = 20.0, 20.0, float(width), float(height)
+    return {'x': x, 'y': y, 'width': w, 'height': h,
+            'visible': True, 'text': text, 'is_text': bool(is_text)}
+
+
+def _academic_mock_elements(payload):
+    frame = payload.get('frame_rect') or [25.8, 22.8, 368.4, 242.4]
+    elements = {
+        'map_frame': _mock_element(frame, 368.4, 242.4),
+        'title': _mock_element([frame[0] + frame[2] / 2.0, frame[1] + frame[3], 200.0, 14.0],
+                               text=payload.get('title'), is_text=True),
+    }
+    if payload.get('source_note'):
+        elements['source_note'] = _mock_element([frame[0], frame[1] - 11.0, 150.0, 8.0],
+                                                text=payload['source_note'], is_text=True)
+    if payload.get('crs_note'):
+        elements['crs_note'] = _mock_element([frame[0] + frame[2] - 150.0, frame[1] - 11.0, 150.0, 8.0],
+                                             text=payload['crs_note'], is_text=True)
+    placements = payload.get('placements') or {}
+    mapping = {'legend': ('legend', 68.0, 72.0), 'scalebar': ('scalebar', 72.0, 16.0),
+               'north_arrow': ('north_arrow', 12.0, 22.0), 'locator': ('locator_frame', 60.0, 50.0)}
+    for key, (name, width, height) in mapping.items():
+        placement = placements.get(key)
+        rect = placement.get('rect') if isinstance(placement, dict) else None
+        if isinstance(rect, (list, tuple)) and len(rect) == 4:
+            elements[name] = _mock_element(rect, width, height)
+            if name in ('legend', 'scalebar', 'locator_frame'):
+                elements[name + '_background'] = dict(elements[name])
+    return elements
+
+
+def _multipanel_mock_elements(body, panels):
+    elements = {}
+    for index, panel in enumerate(panels):
+        name = (panel.get('name') if isinstance(panel, dict) else None) or 'panel_%d' % (index + 1)
+        elements[name] = _mock_element(panel.get('rect') if isinstance(panel, dict) else None, 100.0, 80.0)
+    for item in body.get('legends') or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get('name') or 'legend'
+        elements[name] = _mock_element(item.get('rect'), 68.0, 72.0)
+        elements[name + '_bg'] = dict(elements[name])
+    for item in body.get('scalebars') or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get('name') or 'scalebar'
+        elements[name] = _mock_element(item.get('rect'), 60.0, 16.0)
+        elements[name + '_bg'] = dict(elements[name])
+    for item in body.get('north_arrows') or []:
+        if isinstance(item, dict):
+            name = item.get('name') or 'north_arrow'
+            elements[name] = _mock_element(item.get('rect'), 12.0, 22.0)
+    if body.get('title'):
+        elements['title'] = _mock_element([150.0, 270.0, 120.0, 14.0], text=body['title'], is_text=True)
+    return elements
+
+
 class MockProBridgeServer:
-    """Real localhost HTTP mock for the eleven live Pro bridge endpoints.
+    """Real localhost HTTP mock for the fourteen live Pro bridge endpoints.
 
     Parameters
     ----------
@@ -1137,6 +1245,7 @@ class MockProBridgeServer:
         self.layer_styles = {}
         self.academic_layouts = {}
         self.multipanel_layouts = {}
+        self.layout_elements = {}
         self.agent_name = None
         self.agent_version = None
         self._last_agent_seen = None
@@ -1420,7 +1529,8 @@ class MockProBridgeServer:
                 return self._status()
             if path in ('/project/ensure', '/map/create', '/map/add_layer', '/layer/style',
                         '/layout/create', '/layout/assemble_academic', '/layout/assemble_multipanel',
-                        '/layout/export', '/layout/save_template', '/project/save', '/arcpy/run'):
+                        '/layout/tweak_element', '/layout/export', '/layout/save_template',
+                        '/project/save', '/arcpy/run'):
                 raise _MockError(405, 'METHOD_NOT_ALLOWED', 'Use POST for %s' % path)
             raise _MockError(404, 'NOT_FOUND', 'Unknown endpoint %s' % path)
         if method == 'POST':
@@ -1430,7 +1540,7 @@ class MockProBridgeServer:
                 raise _MockError(405, 'METHOD_NOT_ALLOWED', 'Use GET for %s' % path)
             if path not in ('/map/create', '/map/add_layer', '/layer/style', '/layout/create',
                             '/layout/assemble_academic', '/layout/assemble_multipanel',
-                            '/layout/export', '/layout/save_template',
+                            '/layout/tweak_element', '/layout/export', '/layout/save_template',
                             '/project/save', '/arcpy/run'):
                 raise _MockError(404, 'NOT_FOUND', 'Unknown endpoint %s' % path)
             self._require_project()
@@ -1446,6 +1556,8 @@ class MockProBridgeServer:
                 return self._assemble_academic_layout(body)
             if path == '/layout/assemble_multipanel':
                 return self._assemble_multipanel_layout(body)
+            if path == '/layout/tweak_element':
+                return self._tweak_layout_element(body)
             if path == '/layout/export':
                 return self._export_layout(body)
             if path == '/layout/save_template':
@@ -1635,6 +1747,7 @@ class MockProBridgeServer:
                 'request': request,
                 'response': dict(response),
             }
+            self.layout_elements[layout_name] = _academic_mock_elements(payload)
             return response
 
     def _assemble_multipanel_layout(self, body):
@@ -1682,7 +1795,84 @@ class MockProBridgeServer:
                 'request': request,
                 'response': dict(response),
             }
+            self.layout_elements[layout_name] = _multipanel_mock_elements(body, panels)
             return response
+
+    def _tweak_layout_element(self, body):
+        layout_name = self._required_text(body, 'layout_name')
+        element_name = self._required_text(body, 'element_name')
+        include_background = self._boolean(body, 'include_background', True)
+        updates = {}
+        for key in ('dx_mm', 'dy_mm', 'x_mm', 'y_mm', 'width_mm', 'height_mm'):
+            value = body.get(key)
+            if value is None:
+                continue
+            if not _is_number(value):
+                raise _MockError(400, 'INVALID_REQUEST', '%s must be a finite number' % key)
+            updates[key] = float(value)
+        if (updates.get('width_mm') is not None and updates['width_mm'] <= 0) \
+                or (updates.get('height_mm') is not None and updates['height_mm'] <= 0):
+            raise _MockError(400, 'INVALID_REQUEST', 'width_mm and height_mm must be positive')
+        text = body.get('text')
+        if text is not None and not isinstance(text, str):
+            raise _MockError(400, 'INVALID_REQUEST', 'text must be a string or null')
+        visible = body.get('visible')
+        if visible is not None and not isinstance(visible, bool):
+            raise _MockError(400, 'INVALID_REQUEST', 'visible must be a boolean or null')
+        if not updates and text is None and visible is None:
+            raise _MockError(400, 'INVALID_REQUEST',
+                             'at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, '
+                             'text, visible is required')
+        with self._lock:
+            if layout_name not in self.layouts:
+                raise _MockError(404, 'LAYOUT_NOT_FOUND', 'Layout %r does not exist' % layout_name)
+            elements = self.layout_elements.get(layout_name, {})
+            if element_name not in elements:
+                available = ', '.join(sorted(elements)[:12])
+                suffix = ' Available elements: %s' % available if available else ''
+                raise _MockError(404, 'ELEMENT_NOT_FOUND',
+                                 'Element %r does not exist in layout %r.%s'
+                                 % (element_name, layout_name, suffix))
+            element = elements[element_name]
+            if text is not None and not element.get('is_text'):
+                raise _MockError(400, 'INVALID_REQUEST',
+                                 '%r is not a text element; text can only be changed on '
+                                 'title/source_note/crs_note elements' % element_name)
+            old_x, old_y = element['x'], element['y']
+            x = old_x + updates.get('dx_mm', 0.0)
+            y = old_y + updates.get('dy_mm', 0.0)
+            if 'x_mm' in updates:
+                x = updates['x_mm']
+            if 'y_mm' in updates:
+                y = updates['y_mm']
+            width = updates.get('width_mm', element['width'])
+            height = updates.get('height_mm', element['height'])
+            delta_x, delta_y = x - old_x, y - old_y
+            element.update({'x': x, 'y': y, 'width': width, 'height': height})
+            if text is not None:
+                element['text'] = text
+            if visible is not None:
+                element['visible'] = visible
+            if include_background:
+                background = elements.get(element_name + '_background')
+                if background is None:
+                    background = elements.get(element_name + '_bg')
+                if background is not None:
+                    background['x'] += delta_x
+                    background['y'] += delta_y
+                    if visible is not None:
+                        background['visible'] = visible
+            return {
+                'layout': layout_name,
+                'element': element_name,
+                'x_mm': element['x'],
+                'y_mm': element['y'],
+                'width_mm': element['width'],
+                'height_mm': element['height'],
+                'visible': element['visible'],
+                'text': element['text'],
+                'tweaked': True,
+            }
 
     def _create_layout(self, body):
         name = self._required_text(body, 'name')

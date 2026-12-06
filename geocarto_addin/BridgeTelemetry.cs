@@ -246,6 +246,7 @@ namespace GeoCartoBridge
                 case "/layout/assemble_academic": return "装配学术版面（图廓/经纬网/图例/比例尺）";
                 case "/layout/save_template": return "保存 .pagx 学术布局模板";
                 case "/layout/assemble_multipanel": return "装配多图框学术组合版面（三联/双联/多期网格）";
+                case "/layout/tweak_element": return "微调布局元素（平移/尺寸/文本/显隐）";
                 case "/": return "处理桥接请求";
                 default: return "处理请求 " + NormalizePath(path);
             }
@@ -272,6 +273,9 @@ namespace GeoCartoBridge
                     break;
                 case BridgeContract.Codes.LayoutNotFound:
                     hint = "找不到指定布局。请先调用 /layout/create 创建布局，并核对 layout_name。";
+                    break;
+                case BridgeContract.Codes.ElementNotFound:
+                    hint = "找不到指定布局元素。请先调用 /layout/assemble_academic 或 /layout/assemble_multipanel 装配版面，并核对 element_name（如 title / legend / scalebar / north_arrow / locator_frame）；错误信息会列出布局中的可用元素。";
                     break;
                 case BridgeContract.Codes.AuthFailed:
                     hint = "鉴权失败。请求头 X-Bridge-Token 与服务端环境变量 GEOCARTO_BRIDGE_TOKEN 不一致或缺失，请同步后重试。";

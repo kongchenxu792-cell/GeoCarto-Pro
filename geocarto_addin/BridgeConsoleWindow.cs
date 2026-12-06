@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -189,6 +191,7 @@ namespace GeoCartoBridge
             bar.Children.Add(Button("刷新状态", (_, _) => RefreshAll()));
             bar.Children.Add(Button("打开日志目录", (_, _) => OpenLogFolder()));
             bar.Children.Add(Button("复制连接地址", (_, _) => CopyAddress()));
+            bar.Children.Add(Button("复制 MCP 配置", (_, _) => CopyMcpConfig()));
             bar.Children.Add(Button("清空列表", (_, _) => ClearEntries()));
             bar.Children.Add(_topmost);
             bar.Children.Add(Button("关闭", (_, _) => Close()));
@@ -526,6 +529,97 @@ namespace GeoCartoBridge
             {
                 _hint.Text = "复制失败：" + ex.Message;
             }
+        }
+
+        /// <summary>
+        /// Copy a ready-to-paste MCP client configuration.  The Python path is derived from the Pro
+        /// installation running this Add-In; a configured token is only ever written as a placeholder.
+        /// </summary>
+        private void CopyMcpConfig()
+        {
+            if (_server == null)
+            {
+                _hint.Text = "桥接服务未运行，无法生成 MCP 配置。";
+                return;
+            }
+            try
+            {
+                Clipboard.SetText(BuildMcpConfigJson(_server.Port, _server.TokenRequired));
+                _hint.Text = "已复制 MCP 配置：可直接粘贴到 Cursor / Claude Code / Codex / Trae / Cherry Studio "
+                             + "的 mcpServers（如含 <REPO_PATH> 请替换为本机仓库路径）。";
+            }
+            catch (Exception ex)
+            {
+                _hint.Text = "复制 MCP 配置失败：" + ex.Message;
+            }
+        }
+
+        /// <summary>The standard mcpServers JSON for this bridge; never embeds the real token.</summary>
+        internal static string BuildMcpConfigJson(int port, bool tokenRequired)
+        {
+            var environment = new Dictionary<string, string?>
+            {
+                [BridgeContract.PortVariable] = port.ToString(CultureInfo.InvariantCulture),
+            };
+            if (tokenRequired)
+            {
+                environment[BridgeContract.TokenVariable] = "<YOUR_GEOCARTO_BRIDGE_TOKEN>";
+            }
+            var config = new Dictionary<string, object?>
+            {
+                ["mcpServers"] = new Dictionary<string, object?>
+                {
+                    ["geocarto-pro"] = new Dictionary<string, object?>
+                    {
+                        ["command"] = PythonExecutablePath(),
+                        ["args"] = new[] { Path.Combine(RepositoryRoot(), "scripts", "mcp_server.py") },
+                        ["env"] = environment,
+                    },
+                },
+            };
+            return JsonSerializer.Serialize(config, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            });
+        }
+
+        /// <summary>bin\Python\envs\arcgispro-py3\python.exe of the Pro instance hosting this Add-In.</summary>
+        internal static string PythonExecutablePath()
+        {
+            var executable = Process.GetCurrentProcess().MainModule?.FileName;
+            if (!string.IsNullOrEmpty(executable))
+            {
+                var bin = Path.GetDirectoryName(executable);
+                var pro = string.IsNullOrEmpty(bin) ? null : Path.GetDirectoryName(bin);
+                if (!string.IsNullOrEmpty(pro))
+                {
+                    var candidate = Path.Combine(pro!, "bin", "Python", "envs", "arcgispro-py3", "python.exe");
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                                "ArcGIS", "Pro", "bin", "Python", "envs", "arcgispro-py3", "python.exe");
+        }
+
+        /// <summary>Repository root when discoverable, else the documented &lt;REPO_PATH&gt; placeholder.</summary>
+        internal static string RepositoryRoot()
+        {
+            var configured = Environment.GetEnvironmentVariable("GEOCARTO_REPO_ROOT");
+            if (!string.IsNullOrWhiteSpace(configured)
+                && File.Exists(Path.Combine(configured!.Trim(), "scripts", "mcp_server.py")))
+            {
+                return configured!.Trim();
+            }
+            var current = Environment.CurrentDirectory;
+            if (File.Exists(Path.Combine(current, "scripts", "mcp_server.py")))
+            {
+                return current;
+            }
+            return "<REPO_PATH>";
         }
 
         private void ClearEntries()
