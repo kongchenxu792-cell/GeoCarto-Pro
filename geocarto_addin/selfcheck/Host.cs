@@ -126,14 +126,29 @@ namespace GeoCartoBridge.SelfCheck
         {
             var name = BridgeBody.RequiredText(body, "name");
             var clear = BridgeBody.Boolean(body, "clear_default_basemaps", true);
+            var basemap = BridgeBody.TextChoice(body, "basemap", BridgeContract.BasemapKinds, "none");
             RequireProject();
             var created = !_maps.ContainsKey(name);
             _maps.TryAdd(name, new List<Dictionary<string, object?>>());
+            string? basemapLayer = null;
+            if (basemap != "none" && _maps.TryGetValue(name, out var layers))
+            {
+                basemapLayer = basemap == "world_hillshade_light" ? "World Hillshade" : basemap;
+                layers.Add(new Dictionary<string, object?>
+                {
+                    ["name"] = basemapLayer,
+                    ["data_path"] = "basemap://" + basemap,
+                    ["visible"] = true,
+                });
+            }
             return Task.FromResult((object)new Dictionary<string, object?>
             {
                 ["map"] = name,
                 ["created"] = created,
                 ["clear_default_basemaps"] = clear,
+                ["basemap"] = basemap,
+                ["basemap_layer"] = basemapLayer,
+                ["warnings"] = new List<string>(),
                 ["maps"] = new List<string>(_maps.Keys),
             });
         }
@@ -401,6 +416,7 @@ namespace GeoCartoBridge.SelfCheck
                 throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
                                           "transparency must be a number in 0..100");
             }
+            BridgeBody.OptionalText(body, "legend_heading");
             var resamplingText = BridgeBody.OptionalText(body, "resampling");
             string? resampling = string.IsNullOrWhiteSpace(resamplingText)
                 ? null

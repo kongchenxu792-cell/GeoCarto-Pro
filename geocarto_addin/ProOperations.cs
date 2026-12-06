@@ -198,6 +198,7 @@ namespace GeoCartoBridge
         {
             var name = BridgeBody.RequiredText(body, "name");
             var clearBasemaps = BridgeBody.Boolean(body, "clear_default_basemaps", true);
+            var basemap = BridgeBody.TextChoice(body, "basemap", BridgeContract.BasemapKinds, "none");
             return QueuedTask.Run<object>(async () =>
             {
                 var project = RequireProject();
@@ -206,9 +207,34 @@ namespace GeoCartoBridge
                 {
                     throw new BridgeException(500, BridgeContract.Codes.InternalError, "Map could not be created");
                 }
-                if (clearBasemaps && map.Layers.Count > 0)
+                if ((clearBasemaps || basemap != "none") && map.Layers.Count > 0)
                 {
                     map.RemoveLayers(map.Layers.ToList());
+                }
+                var warnings = new List<string>();
+                string? basemapLayer = null;
+                if (basemap != "none")
+                {
+                    try
+                    {
+                        var layer = LayerFactory.Instance.CreateLayer(
+                            new Uri(BasemapUrl(basemap)), map, map.Layers.Count, BasemapLayerName(basemap));
+                        if (layer == null)
+                        {
+                            throw new InvalidOperationException("the basemap layer could not be created");
+                        }
+                        if (basemap == "world_hillshade_light")
+                        {
+                            layer.SetTransparency(50.0);
+                        }
+                        basemapLayer = layer.Name;
+                    }
+                    catch (Exception ex)
+                    {
+                        // A flaky network or a blocked arcgisonline.com must never fail map creation.
+                        warnings.Add("basemap '" + basemap + "' could not be loaded: " + ex.Message);
+                        BridgeLog.Error("basemap could not be loaded", ex);
+                    }
                 }
                 try
                 {
@@ -224,9 +250,37 @@ namespace GeoCartoBridge
                     ["map"] = map.Name,
                     ["created"] = true,
                     ["clear_default_basemaps"] = clearBasemaps,
+                    ["basemap"] = basemap,
+                    ["basemap_layer"] = basemapLayer,
+                    ["warnings"] = warnings,
                     ["maps"] = ItemNames<MapProjectItem>(project),
                 };
             });
+        }
+
+        private static string BasemapUrl(string basemap)
+        {
+            return basemap switch
+            {
+                "world_hillshade_light" =>
+                    "https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer",
+                "light_gray" =>
+                    "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer",
+                "world_topo" =>
+                    "https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer",
+                _ => string.Empty,
+            };
+        }
+
+        private static string BasemapLayerName(string basemap)
+        {
+            return basemap switch
+            {
+                "world_hillshade_light" => "World Hillshade",
+                "light_gray" => "Light Gray Canvas",
+                "world_topo" => "World Topographic Map",
+                _ => "Basemap",
+            };
         }
 
         // ------------------------------------------------------------------------ map/add_layer ----
@@ -249,6 +303,8 @@ namespace GeoCartoBridge
                 }
                 transparency = value;
             }
+            var legendHeadingRaw = BridgeBody.OptionalText(body, "legend_heading");
+            var legendHeading = string.IsNullOrWhiteSpace(legendHeadingRaw) ? null : legendHeadingRaw!.Trim();
             var blendText = BridgeBody.OptionalText(body, "blend_mode");
             string? blendMode = string.IsNullOrWhiteSpace(blendText)
                 ? null
@@ -612,6 +668,8 @@ namespace GeoCartoBridge
                 throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
                                           "resampling must be one of " + string.Join(", ", BridgeContract.ResamplingModes));
             }
+            var legendHeadingRaw = BridgeBody.OptionalText(body, "legend_heading");
+            var legendHeading = string.IsNullOrWhiteSpace(legendHeadingRaw) ? null : legendHeadingRaw!.Trim();
             var blendText = BridgeBody.OptionalText(body, "blend_mode");
             string? blendMode = string.IsNullOrWhiteSpace(blendText)
                 ? null
@@ -813,6 +871,7 @@ namespace GeoCartoBridge
             var payloadLabelFont = labelFont;
             var payloadLabelSize = labelSizePt;
             var payloadLabelColor = labelColorRgb;
+            var payloadLegendHeading = legendHeading;
             var payloadMarkerStyle = markerStyle;
             var payloadSizePt = sizePt;
             var payloadDash = dashPattern;
@@ -845,7 +904,7 @@ namespace GeoCartoBridge
                                     payloadMarkerStyle, payloadSizePt, payloadDash, payloadLineWidths,
                                     payloadHatchRgb, payloadHatchAngle, payloadHatchSeparation, payloadHatchWidth,
                                     payloadStretchMin, payloadStretchMax, payloadStretchLow, payloadStretchHigh,
-                                    transparency, resampling, blendMode);
+                                    payloadLegendHeading, transparency, resampling, blendMode);
                 }
                 catch (BridgeException)
                 {
@@ -1323,7 +1382,8 @@ namespace GeoCartoBridge
                                             int[] hatchRgb, double hatchAngle, double hatchSeparationPt,
                                             double hatchWidthPt, double? stretchMin, double? stretchMax,
                                             string? stretchLabelLow, string? stretchLabelHigh,
-                                            double transparency, string? resampling, string? blendMode)
+                                            string? legendHeading, double transparency, string? resampling,
+                                            string? blendMode)
         {
             if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated"
                 or "polygon_hatch" or "point_symbol" or "line_symbol")
@@ -1481,6 +1541,13 @@ namespace GeoCartoBridge
                     };
                     ApplyVectorLabels(definition, labelField!, labelFont, labelSizePt, featureType, labelColorRgb);
                 }
+                else
+                {
+                    // Re-styling without label_field must turn the previous run's labels off instead of
+                    // leaving stale station / sample-point annotations on the map.
+                    definition.LabelClasses = null;
+                    definition.LabelVisibility = false;
+                }
                 layer.SetDefinition(definition);
                 return;
             }
@@ -1510,6 +1577,7 @@ namespace GeoCartoBridge
                 colorizer = new CIMRasterClassifyColorizer
                 {
                     Field = "Value",
+                    Heading = legendHeading ?? layer.Name,
                     ClassificationMethod = ClassificationMethod.Manual,
                     MinimumBreak = breaks![0],
                     ClassBreaks = classBreaks,
@@ -1529,6 +1597,7 @@ namespace GeoCartoBridge
                 }
                 var stretch = new CIMRasterStretchColorizer
                 {
+                    Heading = legendHeading ?? layer.Name,
                     ColorRamp = new CIMMultipartColorRamp
                     {
                         ColorRamps = segments,
@@ -1714,7 +1783,7 @@ namespace GeoCartoBridge
             };
             var textSymbol = SymbolFactory.Instance.ConstructTextSymbol(
                 RgbColor(labelColorRgb), labelSizePt, labelFont, "Regular");
-            textSymbol.HaloSize = 1.6;
+            textSymbol.HaloSize = 0.9;
             textSymbol.HaloSymbol = haloSymbol;
             var standard = new CIMStandardLabelPlacementProperties { FeatureType = featureType };
             if (featureType == LabelFeatureType.Polygon)

@@ -74,6 +74,8 @@ namespace GeoCartoBridge
         public int ScalebarSubdivisions { get; private set; }
         public bool LegendShowLayerName { get; private set; }
         public bool LegendShowHeading { get; private set; }
+        public int? LegendColumns { get; private set; }
+        public List<string> LegendExcludeLayers { get; } = new();
         public List<MultipanelFrameSpec> Panels { get; } = new();
         public List<MultipanelLegendSpec> Legends { get; } = new();
         public List<MultipanelSurroundSpec> Scalebars { get; } = new();
@@ -100,6 +102,16 @@ namespace GeoCartoBridge
             var latin = BridgeBody.OptionalText(body, "latin_font");
             options.Font = string.IsNullOrWhiteSpace(font) ? (options.English ? "Times New Roman" : "SimSun") : font!.Trim();
             options.LatinFont = string.IsNullOrWhiteSpace(latin) ? "Times New Roman" : latin!.Trim();
+            var excludes = BridgeBody.OptionalTextArray(body, "legend_exclude_layers");
+            if (excludes != null)
+            {
+                options.LegendExcludeLayers.AddRange(excludes);
+            }
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("legend_columns", out var columnsProp)
+                && columnsProp.ValueKind != JsonValueKind.Null)
+            {
+                options.LegendColumns = BridgeBody.Integer(body, "legend_columns", 0, 1);
+            }
 
             var neat = BridgeBody.Rect(body, "outer_neatline_rect", Array.Empty<double>());
             if (neat.Length == 4)
@@ -478,9 +490,18 @@ namespace GeoCartoBridge
                         def.AutoAdd = false;
                         def.AutoFonts = false;
                         def.FittingStrategy = LegendFittingStrategy.AdjustFrame;
-                        if (leg.Columns > 1)
+                        var excluded = new HashSet<string>(options.LegendExcludeLayers,
+                                                           StringComparer.OrdinalIgnoreCase);
+                        def.ExcludedLayers = excluded.ToArray();
+                        if (options.LegendColumns.HasValue)
+                        {
+                            def.Columns = options.LegendColumns.Value;
+                            def.FittingStrategy = LegendFittingStrategy.AdjustColumns;
+                        }
+                        else if (leg.Columns > 1)
                         {
                             def.Columns = leg.Columns;
+                            def.FittingStrategy = LegendFittingStrategy.AdjustColumns;
                         }
                         def.TitleSymbol = TextSym(options.LegendTitlePt, true, options.TitleFont, HorizontalAlignment.Center)
                             .MakeSymbolReference();
@@ -489,7 +510,8 @@ namespace GeoCartoBridge
                         if (def.Items != null)
                         {
                             var filtered = def.Items
-                                .Where(it => !AcademicLayoutBuilder.IsBasemapLegendItemPublic(it?.Name))
+                                .Where(it => !AcademicLayoutBuilder.IsBasemapLegendItemPublic(it?.Name)
+                                             && (it?.Name == null || !excluded.Contains(it.Name)))
                                 .ToArray();
                             foreach (var it in filtered)
                             {
