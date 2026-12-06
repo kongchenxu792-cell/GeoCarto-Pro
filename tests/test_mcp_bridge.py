@@ -786,16 +786,16 @@ class MCPProtocolTests(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(rpc(self.server, 'ping')['result'], {})
 
-    def test_tools_list_contains_seventeen_tools(self):
+    def test_tools_list_contains_eighteen_tools(self):
         tools = rpc(self.server, 'tools/list')['result']['tools']
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 18)
         self.assertEqual([tool['name'] for tool in tools], [
             'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
             'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
             'optimize_layout', 'render_academic_map', 'list_academic_templates',
             'analyze_water_context', 'plan_multipanel_layout', 'get_spatial_stats_symbology',
             'discover_local_data', 'fetch_admin_boundary',
-            'analyze_spatiotemporal_evolution',
+            'analyze_spatiotemporal_evolution', 'pro_tweak_layout_element',
         ])
 
     def test_tools_list_schemas(self):
@@ -1260,9 +1260,34 @@ class MCPToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
-        self.assertEqual(len(lines[1]['result']['tools']), 17)
+        self.assertEqual(len(lines[1]['result']['tools']), 18)
         payload = json.loads(lines[2]['result']['content'][0]['text'])
         self.assertEqual(payload['scene_type'], 'coastal_ocean')
+
+    def test_pro_tweak_layout_element_tool(self):
+        self.bridge.create_map('M_tweak')
+        self.bridge.assemble_academic_layout(
+            'L', 'M_tweak', 'Old Title',
+            placements={'legend': {'rect': [30.0, 30.0, 60.0, 80.0], 'corner': 'BL'}},
+        )
+        moved = tool_payload(self, tool_call(self.server, 'pro_tweak_layout_element', {
+            'layout_name': 'L',
+            'element_name': 'legend',
+            'dy_mm': -4.0,
+            'visible': True,
+        }))
+        self.assertTrue(moved['tweaked'])
+        self.assertEqual(moved['layout'], 'L')
+        self.assertEqual(moved['element'], 'legend')
+        self.assertAlmostEqual(moved['y_mm'], 26.0, places=3)
+
+        renamed = tool_payload(self, tool_call(self.server, 'pro_tweak_layout_element', {
+            'layout_name': 'L',
+            'element_name': 'title',
+            'text': 'Updated Academic Title',
+        }))
+        self.assertTrue(renamed['tweaked'])
+        self.assertEqual(renamed['text'], 'Updated Academic Title')
 
     def test_fetch_admin_boundary_tool_explicit_local(self):
         local_geojson = Path(self.tempdir.name) / 'gansu.geojson'

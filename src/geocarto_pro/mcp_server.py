@@ -612,6 +612,28 @@ class GeoCartoMCPServer:
             se_schema['inputSchema'],
             self._tool_analyze_spatiotemporal_evolution,
         )
+        self.register_tool(
+            'pro_tweak_layout_element',
+            'Nudge, resize, retext, or toggle visibility of one existing element on a live '
+            'ArcGIS Pro layout (POST /layout/tweak_element) without re-assembling the whole '
+            'page. Ideal right after visually inspecting a pro_live_export preview image.',
+            _tool_schema({
+                'layout_name': {'type': 'string', 'minLength': 1},
+                'element_name': {'type': 'string', 'minLength': 1,
+                                 'description': 'Element name, e.g. title, legend, scalebar, north_arrow, locator_frame.'},
+                'dx_mm': {'type': 'number', 'description': 'Relative horizontal shift in mm.'},
+                'dy_mm': {'type': 'number', 'description': 'Relative vertical shift in mm.'},
+                'x_mm': {'type': 'number', 'description': 'Absolute X origin in mm.'},
+                'y_mm': {'type': 'number', 'description': 'Absolute Y origin in mm.'},
+                'width_mm': {'type': 'number', 'exclusiveMinimum': 0},
+                'height_mm': {'type': 'number', 'exclusiveMinimum': 0},
+                'text': {'type': 'string', 'description': 'Replacement text for a text element.'},
+                'visible': {'type': 'boolean', 'description': 'Toggle visibility on or off.'},
+                'include_background': {'type': 'boolean', 'default': True,
+                                       'description': 'Mirror move/visibility onto paired *_background card.'},
+            }, ['layout_name', 'element_name']),
+            self._tool_pro_tweak_layout_element,
+        )
 
     # --- tool implementations ----------------------------------------------------------------
     @staticmethod
@@ -859,6 +881,23 @@ class GeoCartoMCPServer:
                 arguments.get('ellipse_vertices', 72), 'ellipse_vertices'),
             output_dir=arguments.get('output_dir'),
             crs=arguments.get('crs'),
+        ))
+
+    def _tool_pro_tweak_layout_element(self, arguments):
+        if self.bridge is None:
+            raise MCPToolError('No ProHttpBridgeClient was injected into this MCP server')
+        return _json_safe(self.bridge.tweak_layout_element(
+            arguments['layout_name'],
+            arguments['element_name'],
+            dx_mm=arguments.get('dx_mm'),
+            dy_mm=arguments.get('dy_mm'),
+            x_mm=arguments.get('x_mm'),
+            y_mm=arguments.get('y_mm'),
+            width_mm=arguments.get('width_mm'),
+            height_mm=arguments.get('height_mm'),
+            text=arguments.get('text'),
+            visible=arguments.get('visible'),
+            include_background=bool(arguments.get('include_background', True)),
         ))
 
     # --- tool invocation ---------------------------------------------------------------------
