@@ -168,6 +168,92 @@ class ArrayStatisticsTests(unittest.TestCase):
 
 
 # ==============================================================================================
+# Publication-card layout, typography and hypsometric palette
+# ==============================================================================================
+class PublicationCardTests(unittest.TestCase):
+    def _result(self, **overrides):
+        options = dict(distances_km=PROFILE_DISTANCES,
+                       elevations_m=PROFILE_ELEVATIONS)
+        options.update(overrides)
+        return tp.generate_terrain_profile(**options)
+
+    def test_compact_layout_fills_eighty_percent_and_labels_are_safe(self):
+        chart = self._result()['chart']
+        self.assertTrue(chart['compact'])
+        self.assertGreaterEqual(chart['plot_area_ratio'], 0.80)
+        self.assertTrue(chart['endpoint_label_safe'])
+        for key in ('start', 'end'):
+            label = chart['endpoint_labels'][key]
+            self.assertTrue(label['capsule'])
+            box = label['box']
+            self.assertLess(box[0], box[2])
+            self.assertLess(box[1], box[3])
+            self.assertGreaterEqual(box[0], chart['margins_px']['left'])
+            self.assertLessEqual(
+                box[2], chart['width_px'] - chart['margins_px']['right'] + 0.01)
+            self.assertGreaterEqual(box[1], chart['margins_px']['top'])
+            self.assertLessEqual(
+                box[3], chart['height_px'] - chart['margins_px']['bottom'] + 0.01)
+        start = chart['endpoint_labels']['start']['box']
+        end = chart['endpoint_labels']['end']['box']
+        self.assertTrue(start[2] <= end[0] or end[2] <= start[0]
+                        or start[3] <= end[1] or end[3] <= start[1])
+
+    def test_non_compact_has_larger_margins_and_smaller_plot(self):
+        compact = self._result(compact=True)['chart']
+        poster = self._result(compact=False)['chart']
+        self.assertLess(poster['plot_area_ratio'], compact['plot_area_ratio'])
+        self.assertGreater(poster['margins_px']['left'],
+                           compact['margins_px']['left'])
+        self.assertFalse(poster['compact'])
+
+    def test_font_scale_scales_all_publication_fonts(self):
+        base = self._result()['chart']['fonts_px']
+        result = self._result(font_scale=1.35)
+        scaled = result['chart']['fonts_px']
+        for key in ('tick', 'unit', 'marker', 'endpoint', 'title'):
+            self.assertAlmostEqual(scaled[key], base[key] * 1.35, places=6)
+        self.assertAlmostEqual(result['parameters']['font_scale'], 1.35)
+
+    def test_invalid_compact_and_font_scale(self):
+        for kwargs in ({'compact': 'yes'}, {'compact': 1},
+                       {'font_scale': 0.4}, {'font_scale': 3.1},
+                       {'font_scale': 'big'}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(tp.TerrainProfileError):
+                    self._result(**kwargs)
+
+    def test_hypsometric_palette_is_three_stop_and_mirrored_alias(self):
+        self.assertIn('hypsometric', tp.PALETTES)
+        self.assertIn('nature_hypsometric', tp.PALETTES)
+        self.assertEqual(tp.PALETTES['hypsometric']['gradient_stops'],
+                         tp.PALETTES['nature_hypsometric']['gradient_stops'])
+        self.assertEqual(len(tp.PALETTES['hypsometric']['gradient_stops']), 3)
+        with tempfile.TemporaryDirectory() as folder:
+            result = self._result(
+                palette='hypsometric', title='Hypsometric',
+                output_svg=str(Path(folder) / 'hyp.svg'))
+            text = Path(result['outputs']['svg']).read_text(encoding='utf-8')
+        self.assertEqual(text.count('<stop '), 3)
+        self.assertIn('#C49C6C', text)  # ridge ochre
+        self.assertIn('#BEDCD0', text)  # valley teal
+        self.assertTrue(result['chart']['endpoint_label_safe'])
+
+    def test_compact_title_is_inside_the_plot(self):
+        compact = self._result(title='Study area', compact=True)['chart']
+        self.assertTrue(compact['title_inside_plot'])
+        self.assertLess(compact['margins_px']['top'], 30)
+        poster = self._result(title='Study area', compact=False)['chart']
+        self.assertFalse(poster['title_inside_plot'])
+        self.assertGreater(poster['margins_px']['top'], 30)
+
+    def test_chart_metrics_are_json_safe(self):
+        result = self._result(
+            title='A-A', markers=[{'distance_km': 1.5, 'label': 'Canyon'}])
+        json.dumps(result['chart'])
+
+
+# ==============================================================================================
 # SVG renderer (standard library only)
 # ==============================================================================================
 class SvgTests(unittest.TestCase):
@@ -192,9 +278,9 @@ class SvgTests(unittest.TestCase):
         text = path.read_text(encoding='utf-8')
         root = ElementTree.fromstring(text)
         self.assertEqual(root.tag, SVG_NS + 'svg')
-        self.assertEqual(root.attrib['width'], '1200')
-        self.assertEqual(root.attrib['height'], '360')
-        self.assertEqual(root.attrib['viewBox'], '0 0 1200 360')
+        self.assertEqual(root.attrib['width'], '1400')
+        self.assertEqual(root.attrib['height'], '460')
+        self.assertEqual(root.attrib['viewBox'], '0 0 1400 460')
         self.assertIn('<polygon', text)
         self.assertIn('<path', text)
         self.assertIn('terrain-fill', text)
@@ -202,6 +288,8 @@ class SvgTests(unittest.TestCase):
         self.assertIn('Yellow River', text)
         self.assertIn('Distance (km)', text)
         self.assertIn('Elevation (m)', text)
+        self.assertEqual(text.count('fill-opacity="0.97"'), 2)
+        self.assertIn('paint-order="stroke"', text)
         title = root.find(SVG_NS + 'title')
         self.assertIsNotNone(title)
         self.assertEqual(title.text, "A-A' Profile")
@@ -294,7 +382,7 @@ class PngTests(unittest.TestCase):
             distances_km=[0, 1, 2], elevations_m=[100, 200, 150],
             output_png=str(self.folder / 'default.png'))
         with Image.open(result['outputs']['png']) as image:
-            self.assertEqual(image.size, (1200, 360))
+            self.assertEqual(image.size, (1400, 460))
 
 
 class PngFallbackTests(unittest.TestCase):
@@ -541,11 +629,15 @@ class ToolSchemaTests(unittest.TestCase):
                     'nodata_value'):
             self.assertIn(key, properties)
         self.assertEqual(properties['n_samples']['default'], 200)
-        self.assertEqual(properties['width_px']['default'], 1200)
-        self.assertEqual(properties['height_px']['default'], 360)
+        self.assertEqual(properties['width_px']['default'], 1400)
+        self.assertEqual(properties['height_px']['default'], 460)
         self.assertEqual(properties['dpi']['default'], 300)
+        self.assertEqual(properties['compact']['default'], True)
+        self.assertEqual(properties['font_scale']['default'], 1.0)
         self.assertEqual(properties['coords_wgs84']['default'], False)
         self.assertEqual(properties['palette']['enum'], sorted(tp.PALETTES))
+        self.assertIn('hypsometric', properties['palette']['enum'])
+        self.assertIn('nature_hypsometric', properties['palette']['enum'])
         self.assertIsInstance(json.dumps(schema), str)
 
 
@@ -580,6 +672,26 @@ class CliTests(unittest.TestCase):
             self.assertAlmostEqual(payload['relief_m'], 80.0)
             self.assertEqual(payload['parameters']['width_px'], 640)
             self.assertTrue(Path(payload['outputs']['svg']).is_file())
+
+    def test_cli_request_and_flag_control_compact_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            request = Path(folder) / 'request.json'
+            request.write_text(json.dumps({
+                'distances_km': PROFILE_DISTANCES,
+                'elevations_m': PROFILE_ELEVATIONS,
+                'compact': False,
+            }), encoding='utf-8')
+            script = [sys.executable, str(ROOT / 'scripts' / 'terrain_profile.py'),
+                      str(request), '--compact']
+            poster = subprocess.run(script, cwd=str(ROOT), capture_output=True,
+                                    text=True, encoding='utf-8', timeout=60)
+            self.assertEqual(poster.returncode, 0, poster.stderr)
+            self.assertFalse(json.loads(poster.stdout)['parameters']['compact'])
+            forced = subprocess.run(script + ['--compact-profile'], cwd=str(ROOT),
+                                    capture_output=True, text=True, encoding='utf-8',
+                                    timeout=60)
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertTrue(json.loads(forced.stdout)['parameters']['compact'])
 
 
 if __name__ == '__main__':

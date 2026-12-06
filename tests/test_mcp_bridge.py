@@ -837,9 +837,24 @@ class MCPProtocolTests(unittest.TestCase):
                     'markers', 'palette', 'fill_rgb', 'line_rgb'):
             self.assertIn(key, terrain['properties'])
         self.assertEqual(terrain['properties']['n_samples']['default'], 200)
-        self.assertEqual(terrain['properties']['width_px']['default'], 1200)
-        self.assertEqual(terrain['properties']['height_px']['default'], 360)
+        self.assertEqual(terrain['properties']['width_px']['default'], 1400)
+        self.assertEqual(terrain['properties']['height_px']['default'], 460)
+        self.assertEqual(terrain['properties']['compact']['default'], True)
+        self.assertEqual(terrain['properties']['font_scale']['default'], 1.0)
+        self.assertIn('hypsometric', terrain['properties']['palette']['enum'])
+        self.assertIn('nature_hypsometric', terrain['properties']['palette']['enum'])
         self.assertIn('oneOf', terrain)
+        live_export_description = tools['pro_live_export']['description']
+        self.assertIn('world_hillshade_light', live_export_description)
+        self.assertIn('legend_exclude_layers', live_export_description)
+        self.assertIn('return_preview', live_export_description)
+        picture_description = tools['pro_add_layout_picture']['description']
+        self.assertIn('compact=true', picture_description)
+        self.assertIn('return_preview', picture_description)
+        terrain_description = tools['generate_terrain_profile']['description']
+        self.assertIn('compact=True', terrain_description)
+        self.assertIn('hypsometric', terrain_description)
+        self.assertIn('return_preview', terrain_description)
         self.assertIn('sample_kind',
                       tools['optimize_layout']['inputSchema']['properties'])
         self.assertIn('polygons', tools['optimize_layout']['inputSchema']['properties'])
@@ -1342,6 +1357,30 @@ class MCPToolTests(unittest.TestCase):
         self.assertIn("A'", text)
         self.assertIn('Yellow River', text)
         self.assertIn('terrain-fill', text)
+        self.assertTrue(payload['parameters']['compact'])
+        self.assertEqual(payload['parameters']['font_scale'], 1.0)
+        self.assertGreaterEqual(payload['chart']['plot_area_ratio'], 0.80)
+        self.assertTrue(payload['chart']['endpoint_label_safe'])
+        self.assertLess(payload['chart']['margins_px']['top'], 30)
+
+    def test_generate_terrain_profile_publication_card_options(self):
+        payload = tool_payload(self, tool_call(
+            self.server, 'generate_terrain_profile', {
+                'distances_km': [0, 1, 2, 3, 4],
+                'elevations_m': [100, 150, 120, 180, 140],
+                'compact': True,
+                'font_scale': 1.25,
+                'palette': 'hypsometric',
+                'title': 'A-A\' 剖面',
+            }))
+        self.assertTrue(payload['parameters']['compact'])
+        self.assertAlmostEqual(payload['parameters']['font_scale'], 1.25)
+        self.assertEqual(payload['parameters']['palette'], 'hypsometric')
+        self.assertAlmostEqual(payload['chart']['fonts_px']['tick'], 34.0 * 1.25)
+        self.assertTrue(payload['chart']['title_inside_plot'])
+        self.assertTrue(payload['chart']['endpoint_label_safe'])
+        self.assertTrue(payload['chart']['endpoint_labels']['start']['capsule'])
+        self.assertEqual(payload['chart']['endpoint_labels']['start']['text'], 'A')
 
     def test_generate_terrain_profile_rejects_mixed_input_modes(self):
         text = tool_error(self, tool_call(
@@ -1461,8 +1500,24 @@ class MCPToolTests(unittest.TestCase):
         payload = tool_payload(self, tool_call(
             self.server, 'list_academic_templates', {}))
         self.assertEqual([item['name'] for item in payload], [
-            'acta_geographica', 'sci_journal', 'watershed_terrain', 'compact_report'])
+            'acta_geographica', 'sci_journal', 'watershed_terrain', 'compact_report',
+            'top_journal_composite'])
         self.assertEqual(len(payload[0]['template_style']), 14)
+        composite = payload[-1]
+        self.assertEqual(composite['kind'], 'study_area_composite')
+        self.assertEqual(composite['aliases'],
+                         ['顶刊复合', 'nature', 'stoten', 'study_area', 'top_journal'])
+        defaults = composite['layout_defaults']
+        self.assertEqual(defaults['basemap'], 'world_hillshade_light')
+        self.assertEqual(defaults['legend_position'], 'bottom')
+        self.assertEqual(defaults['legend_columns'], 3)
+        self.assertEqual(defaults['locator_extent'], [73.0, 17.0, 136.0, 54.0])
+        self.assertEqual(defaults['locator_background_rgb'], [222, 236, 247])
+        self.assertEqual(defaults['legend_heading'], '图例')
+        self.assertIn('hillshade', defaults['legend_exclude_layers'])
+        self.assertEqual(composite['recommended_palette'], 'nature_hypsometric')
+        self.assertTrue(composite['profile_defaults']['compact'])
+        self.assertEqual(composite['profile_defaults']['return_preview'], True)
 
     def test_render_academic_map_live_against_mock(self):
         output = str(Path(self.tempdir.name) / 'academic.png')
