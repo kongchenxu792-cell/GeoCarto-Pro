@@ -4,13 +4,13 @@
 
 ---
 
-## 1. 当前版本快照（v0.4.0，面向中国科研制图用户）
+## 1. 当前版本快照（v0.5.0，面向中国科研制图用户）
 
-- **产品定位**：开源免费（MIT）的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**，主要服务中国高校/科研院所研究者。核心竞争力是**免梯子零数据开箱即用 + 实时驱动打开的 ArcGIS Pro 活 UI**，输出全部为原生可编辑的地图框、CIM 符号、经纬网、图例、比例尺与指北针。
+- **产品定位**：开源免费（MIT）的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**，主要服务中国高校/科研院所研究者。核心竞争力是**免梯子零数据开箱即用 + 时空演变分析建模 + 实时驱动打开的 ArcGIS Pro 活 UI + 多模态看图自检与单元素微调闭环**。
 - **核心交付规模**：
-  - **C# ArcGIS Pro Add-In（`geocarto_addin/`）**：零第三方 NuGet 依赖，13 个 Localhost HTTP 端点 + 7 类原生 CIM 符号渲染器 + 多图框学术组合版面引擎（支持 `clear_existing` 重跑清旧元素与 `/project/ensure` 显式 `switch_project` 安全切工程）+ 纯 C# WPF 非模态实时监控控制台（含署名与 GitHub Star 链接）；编译严格保持 **0 Warning / 0 Error**。
-  - **标准 Python 包与制图算法栈（`src/geocarto_pro/` + `scripts/` 兼容层 + `assets/`）**：16 个标准 MCP (JSON-RPC 2.0) 工具与 3 个 CLI 入口（`geocarto-mcp` / `geocarto-setup` / `geocarto-hygiene`），含 T17 免梯子阿里云 DataV GeoAtlas 行政区划引擎（零扫盘 O(1) 显式本地文件 → 缓存 → DataV）、`esa_worldcover_academic` 雅致学术配色、自动山体浮雕 `Multiply` 融合、偏态自适应分级、科研配色与 12 条审图 QA、防碰撞构图优化、国内无梯子三级混合数据路由、128 KB 离线海陆与大湖拓扑引擎、学术模板与通用制图规则库。
-  - **测试与 CI**：583 项全离线单元测试 + `repo_hygiene_check.py` 安全合规巡检 + GitHub Actions CI Python 3.10 / 3.11 矩阵全绿（`.github/workflows/ci.yml`）。
+  - **C# ArcGIS Pro Add-In（`geocarto_addin/`）**：零第三方 NuGet 依赖，**14 个 Localhost HTTP 端点**（新增 `POST /layout/tweak_element` 单元素热修与 `_background` 联动）+ 7 类原生 CIM 符号渲染器 + 多图框学术组合版面引擎（支持 `clear_existing` 清旧元素、底部图例避让经纬网与 `/project/ensure` 显式 `switch_project`）+ 纯 C# WPF 非模态实时监控控制台（含「复制 MCP 配置」按钮与署名/Star 链接）；编译严格保持 **0 Warning / 0 Error**。
+  - **标准 Python 包与制图算法栈（`src/geocarto_pro/` + `scripts/` 兼容层 + `assets/`）**：**18 个标准 MCP (JSON-RPC 2.0) 工具**与 3 个 CLI 入口（`geocarto-mcp` / `geocarto-setup` / `geocarto-hygiene`），含 T21 纯 NumPy 时空演变引擎（加权重心迁移 / 1σ SDE / 2D 高斯 KDE）、`pro_live_export(return_preview=True)` 多模态图像块回传、T17 免梯子 DataV 行政区划引擎、**23 套顶刊/国风低饱和科研色卡**（附 `docs/images/palette_gallery.jpg`）、`esa_worldcover_academic` 雅致配色、自动浮雕 `Multiply` 融合、12 条审图 QA、防碰撞构图与 128 KB 离线海陆拓扑。
+  - **测试与 CI**：639 项全离线单元测试 + `repo_hygiene_check.py` 安全合规巡检 + GitHub Actions CI Python 3.10 / 3.11 矩阵全绿（`.github/workflows/ci.yml`）。
 
 ---
 

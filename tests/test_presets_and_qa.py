@@ -109,6 +109,20 @@ class PresetFileTests(unittest.TestCase):
         self.assertEqual(table[9], [95, '红树林', [0, 207, 117]])
         self.assertEqual(table[-1], [100, '苔藓与地衣', [250, 230, 160]])
 
+    def test_v050_curated_journal_and_chinese_palettes(self):
+        expected = (
+            'batlow', 'lajolla', 'bamako', 'roma', 'vik',
+            'arid_brbg', 'qinglv_dem', 'hydro_indigo', 'morandi_12',
+        )
+        self.assertGreaterEqual(len(DATA['palettes']), 23)
+        for name in expected:
+            self.assertIn(name, DATA['palettes'], name)
+            sampled = presets.sample_palette(name, 7)
+            self.assertEqual(len(sampled), 7, name)
+            for rgb in sampled:
+                self.assertEqual(len(rgb), 3)
+                self.assertTrue(all(0 <= c <= 255 for c in rgb), (name, rgb))
+
     def test_landcover_entries_have_bilingual_names_and_rgb(self):
         for system, block in DATA['landcover_systems'].items():
             for entry in block['classes']:

@@ -9,7 +9,7 @@
         xmlns="http://schemas.esri.com/DADF/Registry"
         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="http://schemas.esri.com/DADF/Registry/Daml.xsd">
-  <AddInInfo id="{0B7C816A-EF17-499A-9618-72B1A4550080}" version="0.4.0" desktopVersion="3.3">
+  <AddInInfo id="{0B7C816A-EF17-499A-9618-72B1A4550080}" version="0.5.0" desktopVersion="3.3">
     <Name>GeoCarto HTTP Bridge</Name>
     <Description>Loopback HTTP bridge for live ArcGIS Pro editing: maps, layers, layouts and a whitelisted set of geoprocessing steps.</Description>
     <Author>kongchenxu792-cell</Author>

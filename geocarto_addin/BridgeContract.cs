@@ -12,7 +12,7 @@ namespace GeoCartoBridge
     public static class BridgeContract
     {
         public const string ApiVersion = "1.0";
-        public const string AddInVersion = "0.4.0";
+        public const string AddInVersion = "0.5.0";
         public const string AuthorHandle = "kongchenxu792-cell";
         public const string AuthorEmail = "kongchenxu792@gmail.com";
         public const string RepositoryUrl = "https://github.com/kongchenxu792-cell/GeoCarto-Pro";

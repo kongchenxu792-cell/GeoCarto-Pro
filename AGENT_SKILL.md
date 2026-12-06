@@ -2,7 +2,7 @@
 
 Use this guide whenever an AI Agent (Claude Code, Cursor, Codex, Antigravity, Trae, Windsurf,
 Cline, Cherry Studio, or any custom MCP/HTTP agent) drives **ArcGIS Pro 3.x** through the
-**GeoCarto-Pro** loopback HTTP Add-In (`GeoCartoBridge v0.4.0`) and MCP server.
+**GeoCarto-Pro** loopback HTTP Add-In (`GeoCartoBridge v0.5.0`) and MCP server.
 
 ---
 
@@ -53,26 +53,28 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 
 ---
 
-## 2. The Built-in MCP Tools (16 in v0.4.0)
+## 2. The Built-in MCP Tools (18 in v0.5.0)
 
 | Tool | Purpose |
 |---|---|
 | `pro_bridge_status` | Verify ArcGIS Pro is open, inspect maps/layouts/telemetry |
 | `discover_local_data` | Scan `GEOCARTO_DATA_ROOT` (offline local DEM/CLCD/WorldPop/admin) & `GEOCARTO_COG_CATALOG` (domestic OSS/COS COG) for VPN-free workflows |
 | `fetch_admin_boundary` | Resolve Chinese province/city/county study-area boundaries without a VPN: explicit `local_path` -> deterministic local cache -> Aliyun DataV GeoAtlas; export GeoJSON/Shapefile/GeoPackage in WGS84, CGCS2000, China Albers or Asia LCC |
+| `analyze_spatiotemporal_evolution` | Pure-NumPy multi-period spatial evolution analysis (multi-year rasters or weighted points): expansion ratios, weighted centroid migration tracks, 72-vertex 1σ Standard Deviational Ellipses (SDE), and separable 2D Gaussian KDE |
 | `analyze_water_context` | Detect coastal ocean / large inland lakes from WGS84 bbox and recommend basemap stack (supports `offline_hillshade_path` for air-gapped machines) |
 | `classify_values` | Skew-aware adaptive breaks (`log_ladder_capped`, `jenks`, `zero_centered`, `nice`) |
 | `get_thematic_preset` | Academic topic presets (DEM, population, NDVI, nightlight, LST, precipitation, etc.) |
-| `get_landcover_table` | Official color tables for ESA WorldCover, Esri LULC, CLCD, CNLUCC |
-| `sample_palette` | Interpolate publication color ramps (`ylorrd`, `terrain_dem`, `rdylbu`, `viridis`, etc.) |
+| `get_landcover_table` | Official & academic color tables (`esa_worldcover`, `esa_worldcover_academic`, `esri_lulc`, `clcd`, `cnlucc`) |
+| `sample_palette` | Interpolate 23 publication palettes (`batlow`, `lajolla`, `bamako`, `roma`, `vik`, `arid_brbg`, `qinglv_dem`, `hydro_indigo`, `morandi_12`, `ylorrd`, `terrain_dem`, `viridis`, etc.) |
 | `optimize_layout` | Collision-free placement of locator, legend, scale bar, and north arrow |
 | `list_academic_templates` | List original declarative templates (`acta_geographica`, `sci_journal`, etc.) |
 | `plan_multipanel_layout` | Plan `study_triple`, `study_pair` (with connectors), `study_inset`, or `small_multiples` grids |
 | `get_spatial_stats_symbology` | Ready-to-apply CIM payloads for `Gi_Bin`, `COType` (LISA), GWR diverging, rivers, seats, ten-dash line |
 | `run_map_qa` | Run 12 publication & cartographic compliance QA rules before export |
 | `cloud_cache_stats` | Inspect local STAC/COG raster hot cache |
-| `render_academic_map` | End-to-end plan or live 8-step academic map assembly (supports `auto_basemap=true`) |
-| `pro_live_export` | QA-gated 300 DPI PNG/PDF export from live ArcGIS Pro |
+| `render_academic_map` | End-to-end plan or live 8-step academic map assembly (supports `auto_basemap=true` + auto Multiply hillshade blending) |
+| `pro_live_export` | QA-gated 300 DPI PNG/PDF export from live ArcGIS Pro (set `return_preview=true` to return an MCP multimodal `image` block for visual self-inspection) |
+| `pro_tweak_layout_element` | Nudge, resize, retext, or toggle one layout element (`dx_mm`/`dy_mm`/`text`/`visible`, auto-syncing paired `*_background`) without re-assembling the whole layout |
 
 ---
 

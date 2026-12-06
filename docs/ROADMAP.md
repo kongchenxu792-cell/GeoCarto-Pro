@@ -34,8 +34,17 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## 下一阶段预览（v0.5.0 规划方向）
+## v0.5.0 Sprint（T20 / T21 / 23 套顶刊色卡 · **已验收发版 `v0.5.0`**）
 
-1. **时空演变分析引擎**：内置纯 `numpy + osgeo.ogr/gdal` 零扩展依赖的加权重心迁移、1σ 标准差椭圆（SDE）、2D 核密度（KDE）与多源地形/水系分带统计工具；
-2. **视觉复核与轻量微调**：支持导出预览图直接回传给多模态 AI 审图，以及克制的单布局元素微调接口；
-3. **活 UI 实机演示动图（GIF）**：录制 15–20 秒活 UI 实时驱动演示 GIF 置顶 `README.md`。
+- **T20（`code-buddy` · 已合入）**：第 14 个 HTTP 端点 `POST /layout/tweak_element`（含 `_background` 联动）+ 多面板底部图例避让经纬网刻度 + WPF 控制台「一键复制 MCP 配置」按钮（零 Token 泄露）。
+- **T21（`dsh` · 已合入）**：纯 NumPy 零扩展依赖时空演变分析引擎 `spatial_evolution.py`（加权重心迁移 / 72 顶点 1σ 标准差椭圆 / 2D 可分离高斯 KDE / 可选 Shapefile 与 GeoTIFF 导出）+ 第 17 个 MCP 工具 `analyze_spatiotemporal_evolution` + `pro_live_export(return_preview=True)` 标准 MCP 多模态图像块回传。
+- **中枢集成（Antigravity · 已合入）**：注册第 18 个 MCP 工具 `pro_tweak_layout_element` 打通多模态看图自检微调闭环；新增 9 套顶刊感知均匀（`batlow` / `lajolla` / `bamako` / `roma` / `vik`）与国风低饱和色卡（`qinglv_dem` / `arid_brbg` / `hydro_indigo` / `morandi_12`）并生成 `docs/images/palette_gallery.jpg` 总览图。
+
+---
+
+## 下一阶段规划（v0.6.0｜顶刊美学工艺专项）
+
+1. **连续拉伸渲染与渐变色条（`raster_stretch`）**：支持平滑渐变色条（仅标两端极值 / High–Low），直击 Nature/Science/JGR 地形与 NDVI 连续栅格美学；
+2. **斜线阴影面填充（`CIMHatchFill`）与多形状采样点符号**：支持研究区斜线覆盖、三角形/菱形/五角星/十字/观测站等科研点符号与 Maplex 沿河道弯曲标注；
+3. **复合图面嵌板（`PictureElement`）与地形剖面生成**：支持将高程剖面图 `A–A'` 或外部统计图无缝嵌入 Pro 布局；
+4. **活 UI 实机演示动图（GIF）与可选极简 PyQGIS MVP 评估**。

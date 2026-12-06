@@ -1,11 +1,11 @@
 # GeoCarto-Pro
 
-[![Release](https://img.shields.io/badge/release-v0.4.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.4.0)
+[![Release](https://img.shields.io/badge/release-v0.5.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.5.0)
 [![CI](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![ArcGIS Pro](https://img.shields.io/badge/ArcGIS%20Pro-3.3%20--%203.7-0079C1.svg)](#arcgis-pro-add-in)
-[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-16-10B981.svg)](#mcp-configuration)
-[![HTTP Endpoints](https://img.shields.io/badge/HTTP%20Bridge-13%20Endpoints-6366F1.svg)](#arcgis-pro-add-in)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-18-10B981.svg)](#mcp-configuration)
+[![HTTP Endpoints](https://img.shields.io/badge/HTTP%20Bridge-14%20Endpoints-6366F1.svg)](#arcgis-pro-add-in)
 [![China Ready](https://img.shields.io/badge/China%20Network-Zero%20VPN%20Ready-red.svg)](#国内无梯子开箱指南china-zero-vpn-ready)
 
 **GeoCarto-Pro** 是一套 **开源免费（MIT License）** 的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**。
@@ -15,10 +15,10 @@
 
 ## 核心优势亮点（Why GeoCarto-Pro）
 
-| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.4.0** |
+| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.5.0** |
 |---|---|---|
-| **活 UI 原生编辑性** | 后台无头导出死图，微调一个标注就要重跑脚本 | **实时驱动打开的 ArcGIS Pro 活 UI**，图框、经纬网、图例、比例尺、指北针与 CIM 符号全部原生可鼠标精修 |
-| **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **16 个标准 MCP 工具** + **13 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)，双击 `setup_mcp.cmd` 10 秒接入，支持跨机 SSH 隧道与 `X-Bridge-Token` 鉴权 |
+| **活 UI 原生编辑性** | 后台无头导出死图，微调一个标注就要重跑脚本 | **实时驱动打开的 ArcGIS Pro 活 UI**，图框、经纬网、图例、比例尺、指北针与 CIM 符号全部原生可鼠标精修，支持**多模态看图自检 + 单元素微调**闭环 |
+| **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **18 个标准 MCP 工具** + **14 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)，WPF 控制台「一键复制 MCP 配置」或双击 `setup_mcp.cmd` 10 秒接入，支持跨机 SSH 隧道与 `X-Bridge-Token` 鉴权 |
 | **智能海陆与水体识别** | 沿海城市一侧大面积纯白死区，或全靠手动找底图 | 仅 **128 KB** 离线拓扑索引毫秒级识别沿海/海湾/大湖/内陆场景，自动路由 `World Ocean Base` + `World Hillshade (Multiply)` 并用 `position="bottom"` 置底锁死 Albers / LCC 投影 |
 | **学术出版级算法栈** | 默认等距/生硬断点、小数字尾数脏乱、图例压盖数据 | **T01 偏态自适应分级**（对数封顶 `< 5` / `> 20 000`、Jenks、跨零双极）+ **T05 防碰撞自动排版** + **12 条审图与期刊 QA 质检** |
 | **全模板与空间统计** | 仅支持单一视图与简单分级 | 原生支持 **研究区三联图（含南海十段线）**、**双联引线图**、**多期/多因子小倍图（外缘经纬网防重叠）** 以及 **7 类 CIM 符号**（含 `Gi_Bin` 冷热点、LISA `COType`、GWR 回归、分级水系、双圈驻地） |
@@ -50,6 +50,14 @@
 
 ---
 
+## 内置 23 套顶刊与国风低饱和科研色卡（Built-in Scientific Palettes）
+
+零 `.stylx` 臃肿二进制，全部以纯 JSON RGB 节点存储于 `assets/journal-presets.json`，通过 `sample_palette` 任意级数平滑插值并原生驱动 ArcGIS Pro CIM 符号与 `Multiply` 立体地形浮雕（含 Nature/Science/Crameri 感知均匀色带、青绿山水、干旱区焦糖棕↔青绿、水文靛青与莫兰迪 12 色）：
+
+![GeoCarto-Pro 23 套学术出版级科研色卡总览](docs/images/palette_gallery.jpg)
+
+---
+
 ## 插件 UI 与 ArcGIS Pro 活 UI 实机界面
 
 ### 1. ArcGIS Pro 加载项（Ribbon 入口）
@@ -75,13 +83,13 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 +-------------------------------------------------------------------+
 | 6. Clients: MCP AI Agents / CLI / Scripts / Thesis Notebooks      |
 +-------------------------------------------------------------------+
-| 5. Interfaces: 16-Tool MCP JSON-RPC + 13-Endpoint Localhost HTTP  |
+| 5. Interfaces: 18-Tool MCP JSON-RPC + 14-Endpoint Localhost HTTP  |
 +-------------------------------------------------------------------+
-| 4. Cartography: T01 Breaks, T04 QA, T05 Layout, T15 Water, T16 MP |
+| 4. Cartography: T01 Breaks, T04 QA, T05 Layout, T15 Water, T21 SE |
 +-------------------------------------------------------------------+
-| 3. Data: T03 Cloud STAC/COG + Local LRU Cache & Admin Boundaries  |
+| 3. Data: T03 Cloud STAC/COG + T17 DataV Admin + 23 Palettes       |
 +-------------------------------------------------------------------+
-| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.4.0) + Python GDAL  |
+| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.5.0) + Python GDAL  |
 +-------------------------------------------------------------------+
 | 1. Output: Live Editable .aprx + 300 DPI PNG/PDF + QA & CSV Logs  |
 +-------------------------------------------------------------------+
@@ -107,7 +115,7 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 ## Install & Quick Start
 
 1. **安装 ArcGIS Pro 插件**：
-   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.4.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.4.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
+   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.5.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.5.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
    - **ArcGIS Pro 3.3 – 3.5（及 3.6 过渡版本）**：克隆仓库后运行自动探测构建脚本（见下方 [ArcGIS Pro Add-In](#arcgis-pro-add-in)）。发布验收矩阵重点覆盖 3.3–3.5 与 3.7；3.6 请以构建脚本探测出的 .NET 运行时为准。
 2. **Python 环境说明（重要：切勿修改 Pro 默认只读环境）**：
    - **使用 ArcGIS Pro 内置 Python（推荐）**：`arcgispro-py3` 已预装 `numpy`、`osgeo.gdal`、`requests`，**无需执行 `pip install`**，直接跑单测即可：
@@ -137,7 +145,7 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 
 > **安全建议**：如果在多人共用或不可信脚本环境下运行，建议使用 `geocarto-setup --generate-token --clipboard`（源码模式也可用 `python scripts/setup_mcp.py --generate-token --clipboard`）一键生成随机 `GEOCARTO_BRIDGE_TOKEN` 并开启鉴权。生成后把同一个 Token 设置为 ArcGIS Pro 进程的 `GEOCARTO_BRIDGE_TOKEN`，重启 Pro 与 MCP 客户端；不要把带 Token 的 JSON 提交到仓库或贴进日志。
 
-手动配置示例（Claude Code / Cursor / Codex / Antigravity / Trae / Windsurf / Cherry Studio 通用，接入全部 **16 个 MCP 工具**）：
+手动配置示例（Claude Code / Cursor / Codex / Antigravity / Trae / Windsurf / Cherry Studio 通用，接入全部 **18 个 MCP 工具**）：
 
 ```json
 {
