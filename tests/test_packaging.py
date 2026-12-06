@@ -27,7 +27,8 @@ SCRIPT_MODULES = (
     "admin_boundary_engine", "benchmark_experiments", "cartography_presets",
     "cartography_rules", "classify_engine", "cloud_data_engine", "layout_optimizer",
     "map_qa_checker", "mcp_server", "pro_http_bridge", "repo_hygiene_check", "setup_mcp",
-    "smoke_cloud_cog", "standalone_renderer", "template_presets", "water_context",
+    "smoke_cloud_cog", "spatial_evolution", "standalone_renderer", "template_presets",
+    "water_context",
 )
 
 
@@ -237,7 +238,7 @@ class CompatibilityTests(unittest.TestCase):
         responses = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["version"], project_version())
-        self.assertEqual(len(responses[1]["result"]["tools"]), 16)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 17)
 
 
 class SetupHelperTests(unittest.TestCase):

@@ -1,15 +1,18 @@
 """Pure-standard-library MCP JSON-RPC 2.0 server for the original GeoCarto tools.
 
-The server exposes eleven tools that directly call the modules already merged in this repository:
+The server exposes seventeen tools that directly call the modules already merged in this repository:
 T01 ``classify_engine``, T04 ``cartography_presets`` / ``map_qa_checker``, T03
-``cloud_data_engine``, the localhost ``pro_http_bridge`` client, the T09 renderer and the T14
-original academic template library.  It can be driven over stdio (``serve_stdio``) or message by
-message (``handle_json`` / ``handle_message``), which keeps the protocol fully testable with
+``cloud_data_engine``, the localhost ``pro_http_bridge`` client, the T09 renderer, the T14
+original academic template library, T17 ``admin_boundary_engine`` and T21
+``spatial_evolution``.  It can be driven over stdio (``serve_stdio``) or message by message
+(``handle_json`` / ``handle_message``), which keeps the protocol fully testable with
 ``io.StringIO``.
 """
 
 import argparse
+import base64
 import importlib
+import io
 import json
 import math
 import os
@@ -21,7 +24,8 @@ from . import __version__
 __all__ = [
     'MCP_PROTOCOL_VERSION', 'SERVER_NAME', 'SERVER_VERSION',
     'AUTHOR_HANDLE', 'AUTHOR_EMAIL', 'REPO_URL', 'STAR_REMINDER_THRESHOLD',
-    'DEFAULT_STAR_STATE_PATH', 'maybe_star_reminder',
+    'DEFAULT_STAR_STATE_PATH', 'maybe_star_reminder', 'PREVIEW_DEFAULT_MAX_PX',
+    'PREVIEW_FALLBACK_MAX_BYTES', 'MCPToolContent',
     'MCPError', 'MCPToolError', 'GeoCartoMCPServer', 'main',
 ]
 
@@ -33,6 +37,9 @@ AUTHOR_EMAIL = 'kongchenxu792@gmail.com'
 REPO_URL = 'https://github.com/kongchenxu792-cell/GeoCarto-Pro'
 STAR_REMINDER_THRESHOLD = 3
 DEFAULT_STAR_STATE_PATH = Path.home() / '.geocarto_pro' / 'ui_state.json'
+PREVIEW_DEFAULT_MAX_PX = 1200
+PREVIEW_FALLBACK_MAX_BYTES = 2 * 1024 * 1024
+PREVIEW_IMAGE_SUFFIXES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
 
 
 def maybe_star_reminder(state_path=None, threshold=STAR_REMINDER_THRESHOLD):
@@ -82,6 +89,22 @@ class MCPToolError(ValueError):
     """A tool argument or tool execution error (reported as MCP ``isError: true``)."""
 
 
+class MCPToolContent:
+    """A successful tool result carrying a JSON payload plus optional MCP image blocks.
+
+    Handlers return this instead of a plain JSON value when they need to add
+    ``{"type": "image", ...}`` content blocks next to the standard ``text`` block.
+    ``_tool_success`` unwraps it; every other result keeps the historical
+    single-text-block response byte for byte.
+    """
+
+    __slots__ = ('payload', 'images')
+
+    def __init__(self, payload, images=()):
+        self.payload = payload
+        self.images = [dict(image) for image in images]
+
+
 def _json_safe(value):
     """Recursively convert NumPy arrays/scalars and tuples to JSON-serialisable Python values."""
     if isinstance(value, dict):
@@ -99,6 +122,97 @@ def _json_safe(value):
 
 def _json_text(value):
     return json.dumps(_json_safe(value), ensure_ascii=False, default=str)
+
+
+def _preview_mime_type(path):
+    return PREVIEW_IMAGE_SUFFIXES.get(Path(str(path)).suffix.lower())
+
+
+def _build_preview(output_path, max_px):
+    """Build one MCP image block for an exported PNG/JPG, without ever raising.
+
+    Returns ``(image_block_or_None, metadata, warning_or_None)``.  Pillow is
+    imported lazily; when it is unavailable a small original image is inlined
+    as raw base64 bytes instead, and a large one degrades to a clear warning.
+    """
+    path = Path(str(output_path))
+    max_px = max(256, int(max_px))
+    metadata = {'returned': False, 'source_path': str(path), 'max_px': max_px}
+    mime_type = _preview_mime_type(path)
+    if mime_type is None:
+        metadata['reason'] = 'unsupported_suffix'
+        return None, metadata, ('preview_unavailable: %s is not a PNG/JPG export'
+                                % path.name)
+    if not path.is_file():
+        metadata['reason'] = 'missing_file'
+        return None, metadata, ('preview_unavailable: %s does not exist' % path)
+
+    try:
+        from PIL import Image
+    except Exception:
+        Image = None
+
+    if Image is not None:
+        try:
+            with Image.open(str(path)) as source:
+                original_width, original_height = source.size
+                if source.mode in ('RGBA', 'LA', 'P'):
+                    rgba = source.convert('RGBA')
+                    background = Image.new('RGB', rgba.size, (255, 255, 255))
+                    background.paste(rgba, mask=rgba.split()[-1])
+                    image = background
+                else:
+                    image = source.convert('RGB')
+                resample = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', 1)
+                image.thumbnail((max_px, max_px), resample)
+                buffer = io.BytesIO()
+                image.save(buffer, format='JPEG', quality=85, optimize=True)
+                encoded = buffer.getvalue()
+            metadata.update({
+                'returned': True,
+                'mime_type': 'image/jpeg',
+                'bytes': len(encoded),
+                'width': int(image.size[0]),
+                'height': int(image.size[1]),
+                'original_width': int(original_width),
+                'original_height': int(original_height),
+                'resized': (image.size[0], image.size[1]) != (original_width, original_height),
+                'encoder': 'pillow',
+            })
+            block = {
+                'type': 'image',
+                'data': base64.b64encode(encoded).decode('ascii'),
+                'mimeType': 'image/jpeg',
+            }
+            return block, metadata, None
+        except Exception as exc:
+            metadata['reason'] = 'decode_failed'
+            return None, metadata, (
+                'preview_unavailable: Pillow could not decode or resize %s (%s: %s); '
+                're-export the layout as a valid PNG/JPG'
+                % (path.name, type(exc).__name__, exc))
+
+    size = path.stat().st_size
+    metadata['bytes'] = size
+    metadata['encoder'] = 'raw_bytes'
+    if size == 0:
+        metadata['reason'] = 'empty_file'
+        return None, metadata, ('preview_unavailable: %s is an empty file' % path.name)
+    if size <= PREVIEW_FALLBACK_MAX_BYTES:
+        raw = path.read_bytes()
+        metadata.update({'returned': True, 'mime_type': mime_type,
+                         'resized': False, 'pillow_available': False})
+        block = {
+            'type': 'image',
+            'data': base64.b64encode(raw).decode('ascii'),
+            'mimeType': mime_type,
+        }
+        return block, metadata, None
+    metadata['pillow_available'] = False
+    return None, metadata, (
+        'preview_unavailable: Pillow is not installed and %s is %.1f MB (over the %.0f MB '
+        'inline limit); install Pillow or re-export a smaller image'
+        % (path.name, size / 1048576.0, PREVIEW_FALLBACK_MAX_BYTES / 1048576.0))
 
 
 def _import_sibling(module_name):
@@ -209,7 +323,7 @@ def _tool_schema(properties=None, required=None, description=None):
 
 
 class GeoCartoMCPServer:
-    """MCP 2.0 server with eleven tools registered by default.
+    """MCP 2.0 server with seventeen tools registered by default.
 
     Parameters
     ----------
@@ -324,13 +438,20 @@ class GeoCartoMCPServer:
         self.register_tool(
             'pro_live_export',
             'Export a live layout through the injected Pro bridge at 300 DPI by default. An '
-            'optional qa_spec is checked before export and blocks on QA failures.',
+            'optional qa_spec is checked before export and blocks on QA failures. Set '
+            'return_preview=true to also return the exported PNG/JPG as an MCP image block '
+            'next to the JSON text block.',
             _tool_schema({
                 'layout_name': {'type': 'string', 'minLength': 1},
                 'output_path': {'type': 'string', 'minLength': 1},
                 'dpi': {'type': 'integer', 'minimum': 1, 'default': 300},
                 'qa_spec': {'type': 'object', 'description': 'Optional QA preflight spec.'},
                 'qa_layout_meta': {'type': 'object'},
+                'return_preview': {'type': 'boolean', 'default': False,
+                                   'description': 'Return the exported image as an MCP image block.'},
+                'preview_max_px': {'type': 'integer', 'minimum': 256,
+                                   'default': PREVIEW_DEFAULT_MAX_PX,
+                                   'description': 'Longest edge of the returned preview in pixels.'},
             }, ['layout_name', 'output_path']),
             self._tool_pro_live_export,
         )
@@ -483,6 +604,14 @@ class GeoCartoMCPServer:
             ab_schema['inputSchema'],
             self._tool_fetch_admin_boundary,
         )
+        se_schema = _import_sibling(
+            'spatial_evolution').SPATIAL_EVOLUTION_TOOL_SCHEMA
+        self.register_tool(
+            se_schema['name'],
+            se_schema['description'],
+            se_schema['inputSchema'],
+            self._tool_analyze_spatiotemporal_evolution,
+        )
 
     # --- tool implementations ----------------------------------------------------------------
     @staticmethod
@@ -565,7 +694,22 @@ class GeoCartoMCPServer:
         if note:
             result = dict(result) if isinstance(result, dict) else {'export': result}
             result['community_note'] = note
-        return result
+        if not arguments.get('return_preview', False):
+            return result
+
+        payload = dict(result) if isinstance(result, dict) else {'export': result}
+        max_px = _coerce_int(
+            arguments.get('preview_max_px', PREVIEW_DEFAULT_MAX_PX), 'preview_max_px')
+        if max_px < 256:
+            raise MCPToolError('preview_max_px must be >= 256')
+        source_path = payload.get('output_path')
+        if not isinstance(source_path, str) or not source_path.strip():
+            source_path = arguments['output_path']
+        image_block, metadata, warning = _build_preview(source_path, max_px)
+        payload['preview'] = metadata
+        if warning:
+            payload['preview_warning'] = warning
+        return MCPToolContent(payload, [image_block] if image_block else [])
 
     @staticmethod
     def _tool_optimize_layout(arguments):
@@ -699,6 +843,24 @@ class GeoCartoMCPServer:
             cache_dir=arguments.get('cache_dir'),
         ))
 
+    @staticmethod
+    def _tool_analyze_spatiotemporal_evolution(arguments):
+        se = _import_sibling('spatial_evolution')
+        return _json_safe(se.analyze_spatiotemporal_evolution(
+            arguments['snapshots'],
+            min_value=arguments.get('min_value'),
+            unit_scale=arguments.get('unit_scale'),
+            weight_field=arguments.get('weight_field'),
+            kde_bandwidth_m=arguments.get('kde_bandwidth_m'),
+            kde_grid_size=_coerce_int(
+                arguments.get('kde_grid_size', 128), 'kde_grid_size'),
+            include_kde_matrix=bool(arguments.get('include_kde_matrix', True)),
+            ellipse_vertices=_coerce_int(
+                arguments.get('ellipse_vertices', 72), 'ellipse_vertices'),
+            output_dir=arguments.get('output_dir'),
+            crs=arguments.get('crs'),
+        ))
+
     # --- tool invocation ---------------------------------------------------------------------
     def list_tools(self):
         """Return the public tools/list payload entries in registration order."""
@@ -727,6 +889,10 @@ class GeoCartoMCPServer:
             raise MCPToolError('%s: %s' % (type(exc).__name__, exc)) from exc
 
     def _tool_success(self, result):
+        if isinstance(result, MCPToolContent):
+            content = [{'type': 'text', 'text': _json_text(result.payload)}]
+            content.extend(result.images)
+            return {'content': content, 'isError': False}
         return {'content': [{'type': 'text', 'text': _json_text(result)}], 'isError': False}
 
     def _tool_failure(self, error):
