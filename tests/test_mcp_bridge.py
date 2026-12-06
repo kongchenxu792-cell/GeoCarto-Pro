@@ -786,9 +786,9 @@ class MCPProtocolTests(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(rpc(self.server, 'ping')['result'], {})
 
-    def test_tools_list_contains_eighteen_tools(self):
+    def test_tools_list_contains_nineteen_tools(self):
         tools = rpc(self.server, 'tools/list')['result']['tools']
-        self.assertEqual(len(tools), 18)
+        self.assertEqual(len(tools), 19)
         self.assertEqual([tool['name'] for tool in tools], [
             'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
             'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
@@ -796,6 +796,7 @@ class MCPProtocolTests(unittest.TestCase):
             'analyze_water_context', 'plan_multipanel_layout', 'get_spatial_stats_symbology',
             'discover_local_data', 'fetch_admin_boundary',
             'analyze_spatiotemporal_evolution', 'pro_tweak_layout_element',
+            'generate_terrain_profile',
         ])
 
     def test_tools_list_schemas(self):
@@ -829,6 +830,16 @@ class MCPProtocolTests(unittest.TestCase):
         self.assertIn(
             'snapshots',
             tools['analyze_spatiotemporal_evolution']['inputSchema']['properties'])
+        terrain = tools['generate_terrain_profile']['inputSchema']
+        self.assertEqual(terrain['required'], [])
+        for key in ('dem_path', 'line_coords', 'coords_wgs84', 'n_samples',
+                    'distances_km', 'elevations_m', 'output_svg', 'output_png',
+                    'markers', 'palette', 'fill_rgb', 'line_rgb'):
+            self.assertIn(key, terrain['properties'])
+        self.assertEqual(terrain['properties']['n_samples']['default'], 200)
+        self.assertEqual(terrain['properties']['width_px']['default'], 1200)
+        self.assertEqual(terrain['properties']['height_px']['default'], 360)
+        self.assertIn('oneOf', terrain)
         self.assertIn('sample_kind',
                       tools['optimize_layout']['inputSchema']['properties'])
         self.assertIn('polygons', tools['optimize_layout']['inputSchema']['properties'])
@@ -1260,7 +1271,7 @@ class MCPToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
-        self.assertEqual(len(lines[1]['result']['tools']), 18)
+        self.assertEqual(len(lines[1]['result']['tools']), 19)
         payload = json.loads(lines[2]['result']['content'][0]['text'])
         self.assertEqual(payload['scene_type'], 'coastal_ocean')
 
@@ -1288,6 +1299,41 @@ class MCPToolTests(unittest.TestCase):
         }))
         self.assertTrue(renamed['tweaked'])
         self.assertEqual(renamed['text'], 'Updated Academic Title')
+
+    def test_generate_terrain_profile_tool(self):
+        svg_path = Path(self.tempdir.name) / 'profile.svg'
+        payload = tool_payload(self, tool_call(
+            self.server, 'generate_terrain_profile', {
+                'distances_km': [0, 1, 2, 3, 4],
+                'elevations_m': [100, 150, 120, 180, 140],
+                'output_svg': str(svg_path),
+                'start_label': 'A',
+                'end_label': "A'",
+                'markers': [{'distance_km': 1.5, 'label': 'Yellow River'}],
+            }))
+        self.assertEqual(payload['mode'], 'arrays')
+        self.assertAlmostEqual(payload['total_length_km'], 4.0)
+        self.assertAlmostEqual(payload['relief_m'], 80.0)
+        self.assertAlmostEqual(payload['cumulative_ascent_m'], 110.0)
+        self.assertAlmostEqual(payload['cumulative_descent_m'], 70.0)
+        self.assertEqual(payload['valid_sample_count'], 5)
+        self.assertEqual(len(payload['samples']), 5)
+        self.assertTrue(Path(payload['outputs']['svg']).is_file())
+        text = svg_path.read_text(encoding='utf-8')
+        self.assertIn('<svg', text)
+        self.assertIn("A'", text)
+        self.assertIn('Yellow River', text)
+        self.assertIn('terrain-fill', text)
+
+    def test_generate_terrain_profile_rejects_mixed_input_modes(self):
+        text = tool_error(self, tool_call(
+            self.server, 'generate_terrain_profile', {
+                'dem_path': 'dem.tif',
+                'line_coords': [[0, 0], [1, 1]],
+                'distances_km': [0, 1],
+                'elevations_m': [10, 20],
+            }))
+        self.assertIn('not both', text)
 
     def test_fetch_admin_boundary_tool_explicit_local(self):
         local_geojson = Path(self.tempdir.name) / 'gansu.geojson'

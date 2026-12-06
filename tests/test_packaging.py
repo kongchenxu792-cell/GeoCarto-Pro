@@ -28,7 +28,7 @@ SCRIPT_MODULES = (
     "cartography_rules", "classify_engine", "cloud_data_engine", "layout_optimizer",
     "map_qa_checker", "mcp_server", "pro_http_bridge", "repo_hygiene_check", "setup_mcp",
     "smoke_cloud_cog", "spatial_evolution", "standalone_renderer", "template_presets",
-    "water_context",
+    "terrain_profile", "water_context",
 )
 
 
@@ -238,7 +238,7 @@ class CompatibilityTests(unittest.TestCase):
         responses = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["version"], project_version())
-        self.assertEqual(len(responses[1]["result"]["tools"]), 18)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 19)
 
 
 class SetupHelperTests(unittest.TestCase):

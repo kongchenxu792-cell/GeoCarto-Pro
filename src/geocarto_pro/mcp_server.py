@@ -1,12 +1,12 @@
 """Pure-standard-library MCP JSON-RPC 2.0 server for the original GeoCarto tools.
 
-The server exposes seventeen tools that directly call the modules already merged in this repository:
+The server exposes nineteen tools that directly call the modules already merged in this repository:
 T01 ``classify_engine``, T04 ``cartography_presets`` / ``map_qa_checker``, T03
 ``cloud_data_engine``, the localhost ``pro_http_bridge`` client, the T09 renderer, the T14
-original academic template library, T17 ``admin_boundary_engine`` and T21
-``spatial_evolution``.  It can be driven over stdio (``serve_stdio``) or message by message
-(``handle_json`` / ``handle_message``), which keeps the protocol fully testable with
-``io.StringIO``.
+original academic template library, T17 ``admin_boundary_engine``, T21
+``spatial_evolution`` and T23 ``terrain_profile``.  It can be driven over stdio
+(``serve_stdio``) or message by message (``handle_json`` / ``handle_message``), which keeps the
+protocol fully testable with ``io.StringIO``.
 """
 
 import argparse
@@ -323,7 +323,7 @@ def _tool_schema(properties=None, required=None, description=None):
 
 
 class GeoCartoMCPServer:
-    """MCP 2.0 server with seventeen tools registered by default.
+    """MCP 2.0 server with nineteen tools registered by default.
 
     Parameters
     ----------
@@ -634,6 +634,13 @@ class GeoCartoMCPServer:
             }, ['layout_name', 'element_name']),
             self._tool_pro_tweak_layout_element,
         )
+        tp_schema = _import_sibling('terrain_profile').TERRAIN_PROFILE_TOOL_SCHEMA
+        self.register_tool(
+            tp_schema['name'],
+            tp_schema['description'],
+            tp_schema['inputSchema'],
+            self._tool_generate_terrain_profile,
+        )
 
     # --- tool implementations ----------------------------------------------------------------
     @staticmethod
@@ -898,6 +905,31 @@ class GeoCartoMCPServer:
             text=arguments.get('text'),
             visible=arguments.get('visible'),
             include_background=bool(arguments.get('include_background', True)),
+        ))
+
+    @staticmethod
+    def _tool_generate_terrain_profile(arguments):
+        tp = _import_sibling('terrain_profile')
+        return _json_safe(tp.generate_terrain_profile(
+            dem_path=arguments.get('dem_path'),
+            line_coords=arguments.get('line_coords'),
+            coords_wgs84=bool(arguments.get('coords_wgs84', False)),
+            n_samples=_coerce_int(arguments.get('n_samples', 200), 'n_samples'),
+            distances_km=arguments.get('distances_km'),
+            elevations_m=arguments.get('elevations_m'),
+            output_svg=arguments.get('output_svg'),
+            output_png=arguments.get('output_png'),
+            width_px=_coerce_int(arguments.get('width_px', 1200), 'width_px'),
+            height_px=_coerce_int(arguments.get('height_px', 360), 'height_px'),
+            dpi=_coerce_int(arguments.get('dpi', 300), 'dpi'),
+            title=arguments.get('title'),
+            start_label=arguments.get('start_label', 'A'),
+            end_label=arguments.get('end_label', "A'"),
+            markers=arguments.get('markers'),
+            palette=arguments.get('palette'),
+            fill_rgb=arguments.get('fill_rgb'),
+            line_rgb=arguments.get('line_rgb'),
+            nodata_value=arguments.get('nodata_value'),
         ))
 
     # --- tool invocation ---------------------------------------------------------------------
