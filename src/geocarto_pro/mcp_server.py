@@ -124,6 +124,34 @@ def _json_text(value):
     return json.dumps(_json_safe(value), ensure_ascii=False, default=str)
 
 
+def _composite_templates(template_path):
+    """Read the optional ``composite_templates`` preset bundles from the template JSON.
+
+    The legacy ``templates`` array stays the fourteen-key renderer contract; the
+    composite section carries T25-style layout defaults (basemap, legend, locator)
+    that are not renderer template_style keys.  Missing/malformed sections degrade
+    to no composite entries rather than breaking ``list_academic_templates``.
+    """
+    try:
+        document = json.loads(Path(template_path).read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    entries = document.get('composite_templates') if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        return []
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get('name')
+        if not isinstance(name, str) or not name.strip():
+            continue
+        summary = _json_safe(entry)
+        summary.setdefault('kind', 'composite_preset')
+        result.append(summary)
+    return result
+
+
 def _preview_mime_type(path):
     return PREVIEW_IMAGE_SUFFIXES.get(Path(str(path)).suffix.lower())
 
@@ -440,7 +468,12 @@ class GeoCartoMCPServer:
             'Export a live layout through the injected Pro bridge at 300 DPI by default. An '
             'optional qa_spec is checked before export and blocks on QA failures. Set '
             'return_preview=true to also return the exported PNG/JPG as an MCP image block '
-            'next to the JSON text block.',
+            'next to the JSON text block. Publication defaults before exporting: basemap='
+            '"world_hillshade_light" light-grey hillshade instead of a white island; hide '
+            'auxiliary layers (hillshade, graticule, locator frame, extent lines, profile card) '
+            'through legend_exclude_layers; place a compact bottom legend with legend_heading '
+            'and legend_columns=3; give continuous stretches a semantic legend title such as '
+            '"高程 (m)" (never "值"). Always inspect the returned preview.',
             _tool_schema({
                 'layout_name': {'type': 'string', 'minLength': 1},
                 'output_path': {'type': 'string', 'minLength': 1},
@@ -531,8 +564,11 @@ class GeoCartoMCPServer:
         )
         self.register_tool(
             'list_academic_templates',
-            'List the original GeoCarto-Pro academic templates with page geometry, language/font '
-            'defaults and the fourteen-key template_style contract.',
+            'List the original GeoCarto-Pro academic render templates (page geometry, language/font '
+            'defaults, fourteen-key template_style) plus the one-shot composite study-area preset '
+            'bundles such as top_journal_composite with T25 layout defaults (basemap, bottom '
+            'legend_heading/legend_columns/legend_exclude_layers, full-China locator_extent, '
+            'locator_background_rgb and the recommended nature_hypsometric palette).',
             _tool_schema({}, []),
             self._tool_list_academic_templates,
         )
@@ -643,9 +679,14 @@ class GeoCartoMCPServer:
         )
         self.register_tool(
             'pro_add_layout_picture',
-            'Embed a local PNG/JPG/BMP/TIFF figure (such as a terrain elevation profile A-A\', '
-            'statistical chart, or institutional emblem) into a live ArcGIS Pro layout at exact '
-            'millimetre coordinates (POST /layout/add_picture), with optional framed white card.',
+            'Embed a local PNG/JPG/BMP/TIFF figure (such as a compact A-A\' terrain elevation '
+            'profile, statistical chart, or institutional emblem) into a live ArcGIS Pro layout '
+            'at exact millimetre coordinates (POST /layout/add_picture), with optional framed '
+            'white card. For a 120-150 mm profile card, render the PNG with '
+            'generate_terrain_profile(compact=true, font_scale=1.0, palette="hypsometric", '
+            'width_px=1400, height_px=460), insert it here, then call '
+            'pro_live_export(return_preview=true) to visually verify typography and zero '
+            'A/A\' label collisions.',
             _tool_schema({
                 'layout_name': {'type': 'string', 'minLength': 1},
                 'image_path': {'type': 'string', 'minLength': 1,
@@ -803,7 +844,9 @@ class GeoCartoMCPServer:
     @staticmethod
     def _tool_list_academic_templates(arguments):
         presets = _import_sibling('template_presets')
-        return _json_safe(presets.list_templates())
+        entries = _json_safe(presets.list_templates())
+        entries.extend(_composite_templates(presets.TEMPLATE_PATH))
+        return entries
 
     @staticmethod
     def _tool_analyze_water_context(arguments):
@@ -939,9 +982,11 @@ class GeoCartoMCPServer:
             elevations_m=arguments.get('elevations_m'),
             output_svg=arguments.get('output_svg'),
             output_png=arguments.get('output_png'),
-            width_px=_coerce_int(arguments.get('width_px', 1200), 'width_px'),
-            height_px=_coerce_int(arguments.get('height_px', 360), 'height_px'),
+            width_px=_coerce_int(arguments.get('width_px', 1400), 'width_px'),
+            height_px=_coerce_int(arguments.get('height_px', 460), 'height_px'),
             dpi=_coerce_int(arguments.get('dpi', 300), 'dpi'),
+            compact=bool(arguments.get('compact', True)),
+            font_scale=arguments.get('font_scale', 1.0),
             title=arguments.get('title'),
             start_label=arguments.get('start_label', 'A'),
             end_label=arguments.get('end_label', "A'"),

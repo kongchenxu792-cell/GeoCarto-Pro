@@ -111,5 +111,47 @@
         "neatline_gap_mm": 1.2
       }
     }
+  ],
+  "composite_templates": [
+    {
+      "name": "top_journal_composite",
+      "kind": "study_area_composite",
+      "title": "顶刊研究区概况复合图",
+      "description": "One-shot Nature / STOTEN / Journal of Geographical Sciences style study-area overview: light-grey hillshade, full-China locator with pale-blue ocean, compact bottom multi-column legend, and an optional A-A' terrain profile card.",
+      "aliases": ["顶刊复合", "nature", "stoten", "study_area", "top_journal"],
+      "renderer_template": "compact_report",
+      "recommended_palette": "nature_hypsometric",
+      "layout_defaults": {
+        "basemap": "world_hillshade_light",
+        "legend_position": "bottom",
+        "legend_heading": "图例",
+        "legend_columns": 3,
+        "legend_compact": true,
+        "legend_exclude_layers": ["hillshade", "graticule", "locator_frame", "study_area_extent", "terrain_profile"],
+        "legend_safe_margin_mm": 3.0,
+        "graticule_style": "ticks_only",
+        "graticule_safe_margin_mm": 3.0,
+        "locator_extent": [73.0, 17.0, 136.0, 54.0],
+        "locator_background_rgb": [222, 236, 247],
+        "locator_ocean_rgb": [222, 236, 247],
+        "locator_full_china": true
+      },
+      "profile_defaults": {
+        "compact": true,
+        "font_scale": 1.0,
+        "palette": "hypsometric",
+        "width_px": 1400,
+        "height_px": 460,
+        "return_preview": true
+      },
+      "workflow": [
+        "fetch_admin_boundary -> analyze_water_context -> render_academic_map(plan or live)",
+        "add world_hillshade_light at position=bottom and blend_mode=multiply with low transparency",
+        "hide hillshade, graticule, locator frame, study-area extent and profile card from the legend",
+        "place a compact horizontal bottom legend with legend_heading and legend_columns=3",
+        "render the A-A' profile with generate_terrain_profile(compact=true, palette=\"hypsometric\"), insert it with pro_add_layout_picture",
+        "export with pro_live_export(return_preview=true) and inspect the preview before reporting completion"
+      ]
+    }
   ]
 }

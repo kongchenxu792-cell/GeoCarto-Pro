@@ -53,7 +53,7 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 
 ---
 
-## 2. The Built-in MCP Tools (18 in v0.5.0)
+## 2. The Built-in MCP Tools (20 in v0.5.0)
 
 | Tool | Purpose |
 |---|---|
@@ -67,7 +67,7 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 | `get_landcover_table` | Official & academic color tables (`esa_worldcover`, `esa_worldcover_academic`, `esri_lulc`, `clcd`, `cnlucc`) |
 | `sample_palette` | Interpolate 23 publication palettes (`batlow`, `lajolla`, `bamako`, `roma`, `vik`, `arid_brbg`, `qinglv_dem`, `hydro_indigo`, `morandi_12`, `ylorrd`, `terrain_dem`, `viridis`, etc.) |
 | `optimize_layout` | Collision-free placement of locator, legend, scale bar, and north arrow |
-| `list_academic_templates` | List original declarative templates (`acta_geographica`, `sci_journal`, etc.) |
+| `list_academic_templates` | List original declarative render templates (`acta_geographica`, `sci_journal`, etc.) plus the one-shot composite study-area presets such as `top_journal_composite` with T25 layout defaults |
 | `plan_multipanel_layout` | Plan `study_triple`, `study_pair` (with connectors), `study_inset`, or `small_multiples` grids |
 | `get_spatial_stats_symbology` | Ready-to-apply CIM payloads for `Gi_Bin`, `COType` (LISA), GWR diverging, rivers, seats, ten-dash line |
 | `run_map_qa` | Run 12 publication & cartographic compliance QA rules before export |
@@ -75,6 +75,8 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 | `render_academic_map` | End-to-end plan or live 8-step academic map assembly (supports `auto_basemap=true` + auto Multiply hillshade blending) |
 | `pro_live_export` | QA-gated 300 DPI PNG/PDF export from live ArcGIS Pro (set `return_preview=true` to return an MCP multimodal `image` block for visual self-inspection) |
 | `pro_tweak_layout_element` | Nudge, resize, retext, or toggle one layout element (`dx_mm`/`dy_mm`/`text`/`visible`, auto-syncing paired `*_background`) without re-assembling the whole layout |
+| `generate_terrain_profile` | Publication-grade A-A' terrain profile from a DEM GeoTIFF or offline arrays: relief/ascent statistics, `compact=True` 80%+ plot area, 8–10 pt print typography, `hypsometric`/`nature_hypsometric` colours, circular white `A`/`A'` capsules, SVG (no dependencies) and 300-DPI PNG |
+| `pro_add_layout_picture` | Insert a local PNG/JPG profile or chart into a live layout at exact `[x, y, w, h]` mm coordinates, with an optional white card frame |
 
 ---
 
@@ -193,3 +195,57 @@ remind them that the final camera-ready map must be redrawn on a standard map wi
 审图号 (map approval number), keep the South China Sea ten-dash line inset where required, and
 verify the boundary against the official 自然资源部标准地图服务 — `fetch_admin_boundary` does not
 replace that review.
+
+---
+
+## 7. 一句话直出顶刊研究区概况图默认规范
+
+当用户只说“帮我画 XX 省研究区概况图”时，不要要求用户再写长提示词。直接采用
+`top_journal_composite` 预设（`list_academic_templates` 返回的复合预设，别名
+`顶刊复合` / `nature` / `stoten` / `study_area` / `top_journal`），并在回复中说明已按顶刊默认执行。
+以下 6 条是硬规则：
+
+1. **永不白底孤岛**：铺淡灰山体阴影 `basemap="world_hillshade_light"`（`position=bottom`、
+   `blend_mode=multiply`、低透明度），并叠加邻省界/海岸线上下文，绝不做白底孤岛。
+2. **连续拉伸配语义标题**：DEM / 人口 / NDVI 等连续拉伸图例标题写 `"高程 (m)"`、
+   `"人口密度 (人/km²)"`、`"NDVI"`，绝不写“值 / Value”。
+3. **底部横向紧凑图例**：`legend_position="bottom"`、`legend_heading="图例"`、
+   `legend_columns=3`（复杂图可 4），`legend_compact=true`；用 `legend_exclude_layers`
+   排除 `hillshade`、`graticule`、`locator_frame`、`study_area_extent`、`terrain_profile`
+   等辅助图层，图例与经纬网保持 `legend_safe_margin_mm` 安全距离，零空洞。
+4. **中国区位满幅淡蓝海洋**：`locator_extent=[73.0, 17.0, 136.0, 54.0]`、
+   `locator_background_rgb=[222, 236, 247]`、`locator_full_china=true`，中国陆地与南海诸岛
+   完整显示，禁止局部裁剪。
+5. **辅助端点不进图例**：经纬网、图廓、指北针、比例尺、剖面端点 `A` / `A'`、辅助连接线
+   一律不进图例，只保留真实专题图层。
+6. **剖面嵌卡后必做视觉自检**：A-A' 剖面默认
+   `generate_terrain_profile(compact=True, font_scale=1.0, palette="hypsometric",
+   width_px=1400, height_px=460)`，用 `pro_add_layout_picture` 嵌入 120–150 mm 宽卡片，
+   最后必须 `pro_live_export(return_preview=True)` 看图检查字号、端点胶囊、图例、经纬网和
+   区位框；发现字号偏小或端点压线时，先调 `font_scale`（1.0–1.3）或重渲染，再导出。
+
+### 7.1 `top_journal_composite` 的 T25 契约名（必须逐字使用）
+
+```json
+{
+  "basemap": "world_hillshade_light",
+  "legend_position": "bottom",
+  "legend_heading": "图例",
+  "legend_columns": 3,
+  "legend_compact": true,
+  "legend_exclude_layers": ["hillshade", "graticule", "locator_frame", "study_area_extent", "terrain_profile"],
+  "legend_safe_margin_mm": 3.0,
+  "locator_extent": [73.0, 17.0, 136.0, 54.0],
+  "locator_background_rgb": [222, 236, 247],
+  "locator_full_china": true,
+  "graticule_style": "ticks_only",
+  "graticule_safe_margin_mm": 3.0,
+  "recommended_palette": "nature_hypsometric"
+}
+```
+
+与剖面图联动时使用：`compact=True`、`font_scale=1.0`、`palette="hypsometric"`、
+`width_px=1400`、`height_px=460`，并在 `pro_add_layout_picture` 之后立刻
+`pro_live_export(return_preview=True)`。这套默认值已固化在
+`assets/academic-templates.json` 的 `composite_templates` 中，可直接通过
+`list_academic_templates` 读取，无需用户重复描述。

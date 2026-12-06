@@ -53,13 +53,41 @@ __all__ = [
 ]
 
 DEFAULT_SAMPLES = 200
-DEFAULT_WIDTH_PX = 1200
-DEFAULT_HEIGHT_PX = 360
+DEFAULT_WIDTH_PX = 1400
+DEFAULT_HEIGHT_PX = 460
 DEFAULT_DPI = 300
 MAX_SAMPLES = 100000
 MIN_WIDTH_PX = 320
 MIN_HEIGHT_PX = 120
 SUPERSAMPLE = 2
+
+# Base font sizes in pixels for a 1400 px wide card embedded at ~120 mm / 300 DPI.
+# 34 px is ~8.2 pt and 42 px is ~10.1 pt at that print size, so the defaults are
+# already publication-grade before font_scale is applied.
+BASE_FONT_PX = {
+    'tick': 34.0,
+    'unit': 28.0,
+    'marker': 34.0,
+    'endpoint': 42.0,
+    'title': 42.0,
+}
+
+_HYPSOMETRIC = {
+    'fill_light': (203, 170, 124),
+    'fill_dark': (190, 220, 208),
+    'gradient_stops': [
+        (0.0, (196, 156, 108)),
+        (0.45, (228, 211, 181)),
+        (1.0, (190, 220, 208)),
+    ],
+    'line': (66, 64, 50),
+    'marker': (146, 94, 52),
+    'text': (48, 44, 38),
+    'muted': (108, 104, 92),
+    'grid': (230, 226, 216),
+    'axis': (104, 96, 82),
+    'background': (255, 255, 255),
+}
 
 PALETTES = {
     'academic_teal': {
@@ -106,6 +134,10 @@ PALETTES = {
         'axis': (88, 88, 88),
         'background': (255, 255, 255),
     },
+    'hypsometric': _HYPSOMETRIC,
+    # Template-library alias: top_journal_composite recommends this exact name.
+    'nature_hypsometric': {**_HYPSOMETRIC,
+                           'gradient_stops': list(_HYPSOMETRIC['gradient_stops'])},
 }
 
 
@@ -623,6 +655,25 @@ def _format_tick(value, step):
     return text if text not in ('', '-0') else '0'
 
 
+def _normalise_gradient_stops(value, name):
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        raise TerrainProfileError('%s must contain at least two [position, rgb] stops' % name)
+    stops = []
+    for index, item in enumerate(value):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise TerrainProfileError('%s[%d] must be [position, rgb]' % (name, index))
+        position = _finite_number(item[0], '%s[%d].position' % (name, index))
+        if position < 0.0 or position > 1.0:
+            raise TerrainProfileError('%s[%d].position must be within 0..1' % (name, index))
+        stops.append((position, _rgb(item[1], '%s[%d].rgb' % (name, index))))
+    stops.sort(key=lambda stop: stop[0])
+    if stops[0][0] > 0.0:
+        stops.insert(0, (0.0, stops[0][1]))
+    if stops[-1][0] < 1.0:
+        stops.append((1.0, stops[-1][1]))
+    return stops
+
+
 def _build_style(palette, fill_rgb, line_rgb):
     if palette is None:
         name = 'academic_teal'
@@ -638,15 +689,44 @@ def _build_style(palette, fill_rgb, line_rgb):
     style = dict(PALETTES[name])
     if isinstance(palette, dict):
         for key, value in palette.items():
-            if key not in style:
+            if key == 'gradient_stops':
+                style[key] = _normalise_gradient_stops(value, 'palette.gradient_stops')
+            elif key not in style:
                 raise TerrainProfileError('unknown palette colour key %r' % key)
-            style[key] = _rgb(value, 'palette.%s' % key)
+            else:
+                style[key] = _rgb(value, 'palette.%s' % key)
     if fill_rgb is not None:
         style['fill_dark'] = _rgb(fill_rgb, 'fill_rgb')
         style['fill_light'] = _mix(style['fill_dark'], (255, 255, 255), 0.45)
+        style['gradient_stops'] = [(0.0, style['fill_light']),
+                                   (1.0, style['fill_dark'])]
+    if 'gradient_stops' not in style:
+        style['gradient_stops'] = [(0.0, style['fill_light']),
+                                   (1.0, style['fill_dark'])]
     if line_rgb is not None:
         style['line'] = _rgb(line_rgb, 'line_rgb')
     return style
+
+
+def _gradient_color(stops, fraction):
+    fraction = min(max(float(fraction), 0.0), 1.0)
+    if fraction <= stops[0][0]:
+        return stops[0][1]
+    for (start_position, start_color), (end_position, end_color) in zip(stops, stops[1:]):
+        if fraction <= end_position:
+            if end_position <= start_position:
+                return end_color
+            mix = (fraction - start_position) / (end_position - start_position)
+            return _mix(start_color, end_color, mix)
+    return stops[-1][1]
+
+
+def _text_width_px(text, font_px):
+    width = 0.0
+    for character in str(text):
+        width += font_px * (1.0 if ord(character) > 127 else 0.56)
+    return max(font_px * 0.6, width)
+
 
 
 def _valid_runs(distances, elevations):
@@ -698,13 +778,14 @@ def _normalise_markers(markers, total_length_km):
     return normalised
 
 
-def _build_layout(distances, elevations, total_length_km, width_px, height_px, title):
-    left = 64.0
-    right = 28.0
-    top = 54.0 if title else 34.0
-    bottom = 46.0
-    plot_width = max(10.0, float(width_px) - left - right)
-    plot_height = max(10.0, float(height_px) - top - bottom)
+def _build_layout(distances, elevations, total_length_km, width_px, height_px, title,
+                  compact=True, font_scale=1.0):
+    if not isinstance(compact, bool):
+        raise TerrainProfileError('compact must be a boolean')
+    font_scale = _finite_number(font_scale, 'font_scale')
+    if font_scale < 0.5 or font_scale > 3.0:
+        raise TerrainProfileError('font_scale must be within 0.5..3.0')
+    fonts = {key: value * font_scale for key, value in BASE_FONT_PX.items()}
     x_ticks, x_step = _tick_values(0.0, total_length_km, target=6, max_ticks=12)
     x_ticks = [value for value in x_ticks
                if -1e-9 <= value <= total_length_km + 1e-9]
@@ -716,6 +797,22 @@ def _build_layout(distances, elevations, total_length_km, width_px, height_px, t
     y_min, y_max = y_ticks[0], y_ticks[-1]
     if y_max <= y_min:
         y_max = y_min + 1.0
+    y_labels = [_format_tick(tick, y_step) for tick in y_ticks]
+    label_width = max(_text_width_px(label, fonts['tick']) for label in y_labels)
+    tick_mark = max(4.0, fonts['tick'] * 0.16)
+    label_gap = max(5.0, fonts['tick'] * 0.18)
+    if compact:
+        left = max(58.0, label_width + tick_mark + label_gap + fonts['unit'] * 0.95)
+        right = max(8.0, fonts['tick'] * 0.24)
+        top = max(18.0, fonts['tick'] * 0.54)
+        bottom = max(43.0, fonts['tick'] * 1.16 + 4.0)
+    else:
+        left = max(96.0, label_width + tick_mark + label_gap + fonts['unit'] * 1.7)
+        right = max(24.0, fonts['tick'] * 0.7)
+        top = (fonts['title'] * 1.8 + 12.0) if title else max(48.0, fonts['tick'] * 1.4)
+        bottom = max(64.0, fonts['tick'] * 1.8 + 12.0)
+    plot_width = max(10.0, float(width_px) - left - right)
+    plot_height = max(10.0, float(height_px) - top - bottom)
     return {
         'left': left,
         'right': right,
@@ -731,7 +828,70 @@ def _build_layout(distances, elevations, total_length_km, width_px, height_px, t
         'x_max': float(total_length_km),
         'y_min': float(y_min),
         'y_max': float(y_max),
+        'compact': compact,
+        'font_scale': font_scale,
+        'fonts': fonts,
+        'tick_mark': tick_mark,
+        'label_gap': label_gap,
+        'title_inside': bool(compact and title),
+        'plot_area_ratio': (plot_width * plot_height) / float(width_px * height_px),
     }
+
+
+def _boxes_intersect(left, right):
+    return not (left[2] <= right[0] or right[2] <= left[0]
+                or left[3] <= right[1] or right[3] <= left[1])
+
+
+def _endpoint_label_boxes(layout, runs, start_label, end_label):
+    """Return white-capsule boxes for A/A' plus a collision-free flag."""
+    fonts = layout['fonts']
+    font = fonts['endpoint']
+    pad_x = font * 0.42
+    pad_y = font * 0.22
+    box_height = font * 1.18 + 2.0 * pad_y
+    plot_left = layout['left'] + 2.0
+    plot_right = layout['left'] + layout['plot_width'] - 2.0
+    plot_top = layout['top'] + 2.0
+    plot_bottom = layout['baseline_y'] - 2.0
+
+    def clamp(box):
+        width = box[2] - box[0]
+        height = box[3] - box[1]
+        x_value = min(max(box[0], plot_left), plot_right - width)
+        y_value = min(max(box[1], plot_top), plot_bottom - height)
+        return [x_value, y_value, x_value + width, y_value + height]
+
+    start_x = _map_x(runs[0][0][0], layout)
+    start_y = _map_y(runs[0][0][1], layout)
+    end_x = _map_x(runs[-1][-1][0], layout)
+    end_y = _map_y(runs[-1][-1][1], layout)
+    start_width = _text_width_px(start_label, font) + 2.0 * pad_x
+    end_width = _text_width_px(end_label, font) + 2.0 * pad_x
+    gap = max(5.0, font * 0.14)
+    start_box = clamp([start_x - start_width - gap, start_y - gap - box_height,
+                       start_x - gap, start_y - gap])
+    end_box = clamp([end_x + gap, end_y - gap - box_height,
+                     end_x + gap + end_width, end_y - gap])
+    if _boxes_intersect(start_box, end_box):
+        start_box = clamp([start_box[0], start_box[1] - box_height - gap,
+                           start_box[2], start_box[3] - box_height - gap])
+        if _boxes_intersect(start_box, end_box):
+            end_box = clamp([end_box[0], end_box[1] + box_height + gap,
+                             end_box[2], end_box[3] + box_height + gap])
+    safe = (start_box[0] >= layout['left'] and start_box[2] <= layout['left'] + layout['plot_width']
+            and end_box[0] >= layout['left'] and end_box[2] <= layout['left'] + layout['plot_width']
+            and start_box[1] >= layout['top'] and start_box[3] <= layout['baseline_y']
+            and end_box[1] >= layout['top'] and end_box[3] <= layout['baseline_y']
+            and not _boxes_intersect(start_box, end_box))
+    return {
+        'start': {'text': start_label, 'box': start_box, 'capsule': True,
+                  'point': [start_x, start_y]},
+        'end': {'text': end_label, 'box': end_box, 'capsule': True,
+                'point': [end_x, end_y]},
+        'safe': bool(safe),
+    }
+
 
 
 def _map_x(distance, layout):
@@ -758,7 +918,7 @@ def _xml(text):
 def render_profile_svg(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
                        height_px=DEFAULT_HEIGHT_PX, title=None, start_label='A',
                        end_label="A'", markers=None, palette=None, fill_rgb=None,
-                       line_rgb=None):
+                       line_rgb=None, compact=True, font_scale=1.0):
     """Render a publication-style terrain profile as a standalone SVG string."""
     width_px = _integer(width_px, 'width_px', MIN_WIDTH_PX, 12000)
     height_px = _integer(height_px, 'height_px', MIN_HEIGHT_PX, 8000)
@@ -777,38 +937,42 @@ def render_profile_svg(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
     start_label = _non_empty_text('A' if start_label is None else start_label, 'start_label')
     end_label = _non_empty_text("A'" if end_label is None else end_label, 'end_label')
     markers = _normalise_markers(markers, total_length_km)
-    layout = _build_layout(distances, elevations, total_length_km,
-                           width_px, height_px, title)
-    baseline = layout['baseline_y']
+    layout = _build_layout(distances, elevations, total_length_km, width_px, height_px,
+                           title, compact=compact, font_scale=font_scale)
     runs = _valid_runs(distances, elevations)
+    endpoints = _endpoint_label_boxes(layout, runs, start_label, end_label)
+    fonts = layout['fonts']
+    baseline = layout['baseline_y']
+    plot_left = layout['left']
+    plot_right = layout['left'] + layout['plot_width']
     parts = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
         'viewBox="0 0 %d %d" role="img">' % (width_px, height_px, width_px, height_px),
-        '<!-- Generated by GeoCarto-Pro terrain_profile -->',
+        '<!-- Generated by GeoCarto-Pro terrain_profile (publication card) -->',
     ]
     if title:
         parts.append('<title>%s</title>' % _xml(title))
     parts.append('<rect width="100%%" height="100%%" fill="%s"/>'
                  % _rgb_hex(style['background']))
+    stops = ''.join(
+        '<stop offset="%.2f%%" stop-color="%s"/>'
+        % (position * 100.0, _rgb_hex(color))
+        for position, color in style['gradient_stops'])
     parts.append(
         '<defs><linearGradient id="terrain-fill" x1="0" y1="0" x2="0" y2="1">'
-        '<stop offset="0%%" stop-color="%s"/>'
-        '<stop offset="100%%" stop-color="%s"/>'
-        '</linearGradient></defs>'
-        % (_rgb_hex(style['fill_light']), _rgb_hex(style['fill_dark'])))
-    if title:
+        '%s</linearGradient></defs>' % stops)
+    if title and not layout['title_inside']:
         parts.append(
             '<text x="%.2f" y="%.2f" font-family="Arial, Helvetica, sans-serif" '
-            'font-size="16" font-weight="600" fill="%s">%s</text>'
-            % (layout['left'], 27.0, _rgb_hex(style['text']), _xml(title)))
+            'font-size="%.2f" font-weight="600" fill="%s">%s</text>'
+            % (plot_left, fonts['title'] * 1.05, fonts['title'],
+               _rgb_hex(style['text']), _xml(title)))
     for tick in layout['y_ticks']:
         y_value = _map_y(tick, layout)
         parts.append(
             '<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" '
             'stroke-width="1"/>'
-            % (layout['left'], y_value,
-               layout['left'] + layout['plot_width'], y_value,
-               _rgb_hex(style['grid'])))
+            % (plot_left, y_value, plot_right, y_value, _rgb_hex(style['grid'])))
     for run in runs:
         if len(run) < 2:
             continue
@@ -832,101 +996,136 @@ def render_profile_svg(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
     for run in runs:
         if len(run) != 1:
             continue
-        parts.append('<circle cx="%.2f" cy="%.2f" r="2.4" fill="%s"/>'
+        parts.append('<circle cx="%.2f" cy="%.2f" r="2.6" fill="%s"/>'
                      % (_map_x(run[0][0], layout), _map_y(run[0][1], layout),
                         _rgb_hex(style['line'])))
     axis_color = _rgb_hex(style['axis'])
     parts.append(
         '<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" '
-        'stroke-width="1.2"/>'
-        % (layout['left'], layout['top'], layout['left'], baseline, axis_color))
+        'stroke-width="1.2"/>' % (plot_left, layout['top'], plot_left, baseline, axis_color))
     parts.append(
         '<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" '
-        'stroke-width="1.2"/>'
-        % (layout['left'], baseline, layout['left'] + layout['plot_width'], baseline,
-           axis_color))
-    for tick in layout['y_ticks']:
+        'stroke-width="1.2"/>' % (plot_left, baseline, plot_right, baseline, axis_color))
+    tick_mark = layout['tick_mark']
+    for tick, label in zip(layout['y_ticks'],
+                           [_format_tick(value, layout['y_step'])
+                            for value in layout['y_ticks']]):
         y_value = _map_y(tick, layout)
         parts.append('<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" '
                      'stroke-width="1.2"/>'
-                     % (layout['left'] - 4.0, y_value, layout['left'], y_value,
-                        axis_color))
+                     % (plot_left - tick_mark, y_value, plot_left, y_value, axis_color))
         parts.append(
             '<text x="%.2f" y="%.2f" text-anchor="end" '
-            'font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="%s">%s</text>'
-            % (layout['left'] - 8.0, y_value + 4.0, _rgb_hex(style['muted']),
-               _format_tick(tick, layout['y_step'])))
+            'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" fill="%s">%s</text>'
+            % (plot_left - layout['label_gap'],
+               y_value + fonts['tick'] * 0.35,
+               fonts['tick'], _rgb_hex(style['muted']), label))
     for tick in layout['x_ticks']:
         x_value = _map_x(tick, layout)
         parts.append('<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" '
                      'stroke-width="1.2"/>'
-                     % (x_value, baseline, x_value, baseline + 4.0, axis_color))
+                     % (x_value, baseline, x_value, baseline + tick_mark, axis_color))
         parts.append(
             '<text x="%.2f" y="%.2f" text-anchor="middle" '
-            'font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="%s">%s</text>'
-            % (x_value, baseline + 19.0, _rgb_hex(style['muted']),
+            'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" fill="%s">%s</text>'
+            % (x_value, baseline + tick_mark + fonts['tick'] * 0.85,
+               fonts['tick'], _rgb_hex(style['muted']),
                _format_tick(tick, layout['x_step'])))
+    halo = (' stroke="#FFFFFF" stroke-width="%.2f" paint-order="stroke" '
+            'stroke-linejoin="round"' % max(2.0, fonts['unit'] * 0.18))
+    if compact:
+        parts.append(
+            '<text x="%.2f" y="%.2f" text-anchor="end" '
+            'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" fill="%s"%s>'
+            'Distance (km)</text>'
+            % (plot_right - 4.0, baseline - 6.0, fonts['unit'],
+               _rgb_hex(style['muted']), halo))
+        unit_x = fonts['unit'] * 0.75
+    else:
+        parts.append(
+            '<text x="%.2f" y="%.2f" text-anchor="end" '
+            'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" fill="%s">'
+            'Distance (km)</text>'
+            % (plot_right, height_px - 9.0, fonts['unit'], _rgb_hex(style['muted'])))
+        unit_x = 16.0
+    unit_y = layout['top'] + layout['plot_height'] * 0.5
     parts.append(
-        '<text x="%.2f" y="%.2f" text-anchor="end" '
-        'font-family="Arial, Helvetica, sans-serif" font-size="11" fill="%s">'
-        'Distance (km)</text>'
-        % (layout['left'] + layout['plot_width'], height_px - 9.0,
-           _rgb_hex(style['muted'])))
-    parts.append(
-        '<text x="16" y="%.2f" text-anchor="middle" transform="rotate(-90 16 %.2f)" '
-        'font-family="Arial, Helvetica, sans-serif" font-size="11" fill="%s">'
+        '<text x="%.2f" y="%.2f" text-anchor="middle" transform="rotate(-90 %.2f %.2f)" '
+        'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" fill="%s">'
         'Elevation (m)</text>'
-        % (layout['top'] + layout['plot_height'] * 0.5,
-           layout['top'] + layout['plot_height'] * 0.5, _rgb_hex(style['muted'])))
-    for index, marker in enumerate(markers):
+        % (unit_x, unit_y, unit_x, unit_y, fonts['unit'], _rgb_hex(style['muted'])))
+    for marker in markers:
         x_value = _map_x(marker['distance_km'], layout)
         elevation = _elevation_at(distances, elevations, marker['distance_km'])
-        label_anchor = 'middle'
-        label_x = x_value
-        if x_value < layout['left'] + 34:
-            label_anchor = 'start'
-            label_x = x_value
-        elif x_value > layout['left'] + layout['plot_width'] - 34:
-            label_anchor = 'end'
-            label_x = x_value
         parts.append(
             '<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" '
             'stroke-width="1" stroke-dasharray="5 4" opacity="0.75"/>'
             % (x_value, layout['top'], x_value, baseline, _rgb_hex(style['marker'])))
         if elevation is not None:
             parts.append(
-                '<circle cx="%.2f" cy="%.2f" r="3" fill="%s" stroke="%s" '
+                '<circle cx="%.2f" cy="%.2f" r="3.2" fill="%s" stroke="%s" '
                 'stroke-width="1.2"/>'
                 % (x_value, _map_y(elevation, layout), _rgb_hex(style['marker']),
                    _rgb_hex(style['background'])))
+        marker_halo = (' stroke="#FFFFFF" stroke-width="%.2f" paint-order="stroke" '
+                       'stroke-linejoin="round"' % max(2.0, fonts['marker'] * 0.2))
+        if compact:
+            parts.append(
+                '<text x="%.2f" y="%.2f" transform="rotate(-90 %.2f %.2f)" '
+                'text-anchor="end" font-family="Arial, Helvetica, sans-serif" '
+                'font-size="%.2f" font-weight="600" fill="%s"%s>%s</text>'
+                % (x_value + fonts['marker'] * 0.34, layout['top'] + 6.0,
+                   x_value + fonts['marker'] * 0.34, layout['top'] + 6.0,
+                   fonts['marker'], _rgb_hex(style['marker']), marker_halo,
+                   _xml(marker['label'])))
+        else:
+            label_anchor = 'middle'
+            if x_value < plot_left + 40.0:
+                label_anchor = 'start'
+            elif x_value > plot_right - 40.0:
+                label_anchor = 'end'
+            parts.append(
+                '<text x="%.2f" y="%.2f" text-anchor="%s" '
+                'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" '
+                'font-weight="600" fill="%s"%s>%s</text>'
+                % (x_value, layout['top'] - 8.0, label_anchor, fonts['marker'],
+                   _rgb_hex(style['marker']), marker_halo, _xml(marker['label'])))
+    for endpoint in (endpoints['start'], endpoints['end']):
+        box = endpoint['box']
+        width = box[2] - box[0]
+        height = box[3] - box[1]
+        radius = min(height * 0.48, width * 0.35)
         parts.append(
-            '<text x="%.2f" y="%.2f" text-anchor="%s" '
-            'font-family="Arial, Helvetica, sans-serif" font-size="11.5" '
-            'font-weight="600" fill="%s">%s</text>'
-            % (label_x, layout['top'] - 8.0, label_anchor,
-               _rgb_hex(style['marker']), _xml(marker['label'])))
-    first_run = runs[0]
-    last_run = runs[-1]
-    start_x = _map_x(first_run[0][0], layout)
-    start_y = _map_y(first_run[0][1], layout)
-    end_x = _map_x(last_run[-1][0], layout)
-    end_y = _map_y(last_run[-1][1], layout)
-    start_label_y = max(layout['top'] + 14.0, start_y - 12.0)
-    end_label_y = max(layout['top'] + 14.0, end_y - 12.0)
-    parts.append('<circle cx="%.2f" cy="%.2f" r="3.2" fill="%s"/>'
-                 % (start_x, start_y, _rgb_hex(style['line'])))
-    parts.append('<circle cx="%.2f" cy="%.2f" r="3.2" fill="%s"/>'
-                 % (end_x, end_y, _rgb_hex(style['line'])))
-    parts.append(
-        '<text x="%.2f" y="%.2f" text-anchor="start" '
-        'font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" '
-        'fill="%s">%s</text>'
-        % (start_x, start_label_y, _rgb_hex(style['line']), _xml(start_label)))
-    parts.append(
-        '<text x="%.2f" y="%.2f" text-anchor="end" '
-        'font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" '
-        'fill="%s">%s</text>'
-        % (end_x, end_label_y, _rgb_hex(style['line']), _xml(end_label)))
+            '<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" rx="%.2f" '
+            'fill="#FFFFFF" fill-opacity="0.97" stroke="%s" stroke-width="0.9"/>'
+            % (box[0], box[1], width, height, radius, _rgb_hex(style['line'])))
+        parts.append(
+            '<text x="%.2f" y="%.2f" text-anchor="middle" '
+            'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" '
+            'font-weight="700" fill="%s">%s</text>'
+            % ((box[0] + box[2]) * 0.5,
+               (box[1] + box[3]) * 0.5 + fonts['endpoint'] * 0.35,
+               fonts['endpoint'], _rgb_hex(style['line']), _xml(endpoint['text'])))
+    for endpoint in (endpoints['start'], endpoints['end']):
+        x_value, y_value = endpoint['point']
+        parts.append('<circle cx="%.2f" cy="%.2f" r="3.4" fill="%s"/>'
+                     % (x_value, y_value, _rgb_hex(style['line'])))
+    if title and layout['title_inside']:
+        title_font = fonts['title']
+        title_width = _text_width_px(title, title_font) + title_font * 0.7
+        box_x = plot_left + 6.0
+        box_y = layout['top'] + 6.0
+        box_height = title_font * 1.18 + title_font * 0.36
+        parts.append(
+            '<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" rx="%.2f" '
+            'fill="#FFFFFF" fill-opacity="0.95" stroke="%s" stroke-width="0.7"/>'
+            % (box_x, box_y, title_width, box_height, box_height * 0.24,
+               _rgb_hex(style['grid'])))
+        parts.append(
+            '<text x="%.2f" y="%.2f" font-family="Arial, Helvetica, sans-serif" '
+            'font-size="%.2f" font-weight="600" fill="%s">%s</text>'
+            % (box_x + title_font * 0.35, box_y + box_height * 0.5 + title_font * 0.34,
+               title_font, _rgb_hex(style['text']), _xml(title)))
     parts.append('</svg>')
     return '\n'.join(parts) + '\n'
 
@@ -975,9 +1174,11 @@ def _load_font(ImageFont, size, bold=False):
         return ImageFont.load_default()
 
 
-def _draw_text(draw, position, text, font, fill, anchor='la'):
+def _draw_text(draw, position, text, font, fill, anchor='la', stroke_width=0,
+               stroke_fill=None):
     try:
-        draw.text(position, text, font=font, fill=fill, anchor=anchor)
+        draw.text(position, text, font=font, fill=fill, anchor=anchor,
+                  stroke_width=stroke_width, stroke_fill=stroke_fill)
         return
     except (TypeError, ValueError):
         pass
@@ -999,6 +1200,14 @@ def _draw_text(draw, position, text, font, fill, anchor='la'):
     draw.text((x_value, y_value), text, font=font, fill=fill)
 
 
+def _draw_capsule(draw, box, radius, fill, outline, width):
+    rounded = getattr(draw, 'rounded_rectangle', None)
+    if callable(rounded):
+        rounded(box, radius=radius, fill=fill, outline=outline, width=width)
+    else:  # pragma: no cover - Pillow < 8.2 compatibility
+        draw.rectangle(box, fill=fill, outline=outline, width=width)
+
+
 def _draw_dashed_line(draw, start, end, fill, width=1, dash=6, gap=4):
     x1, y1 = start
     x2, y2 = end
@@ -1016,7 +1225,8 @@ def _draw_dashed_line(draw, start, end, fill, width=1, dash=6, gap=4):
         position += dash + gap
 
 
-def _draw_vertical_text(canvas, Image, ImageDraw, center, text, font, fill):
+def _draw_vertical_text(canvas, Image, ImageDraw, center, text, font, fill,
+                        stroke_width=0):
     """Paste 90-degree-rotated text (Pillow has no direct vertical text mode)."""
     try:
         box = font.getbbox(text)
@@ -1026,8 +1236,13 @@ def _draw_vertical_text(canvas, Image, ImageDraw, center, text, font, fill):
     height = max(1, int(box[3] - box[1]))
     layer = Image.new('RGBA', (width + 4, height + 4), (0, 0, 0, 0))
     layer_draw = ImageDraw.Draw(layer)
-    layer_draw.text((2 - box[0], 2 - box[1]), text, font=font,
-                    fill=tuple(fill) + (255,))
+    try:
+        layer_draw.text((2 - box[0], 2 - box[1]), text, font=font,
+                        fill=tuple(fill) + (255,), stroke_width=stroke_width,
+                        stroke_fill=(255, 255, 255, 255))
+    except TypeError:
+        layer_draw.text((2 - box[0], 2 - box[1]), text, font=font,
+                        fill=tuple(fill) + (255,))
     rotated = layer.rotate(90, expand=True)
     x_value = int(round(center[0] - rotated.width / 2.0))
     y_value = int(round(center[1] - rotated.height / 2.0))
@@ -1037,7 +1252,7 @@ def _draw_vertical_text(canvas, Image, ImageDraw, center, text, font, fill):
 def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
                        height_px=DEFAULT_HEIGHT_PX, dpi=DEFAULT_DPI, title=None,
                        start_label='A', end_label="A'", markers=None, palette=None,
-                       fill_rgb=None, line_rgb=None):
+                       fill_rgb=None, line_rgb=None, compact=True, font_scale=1.0):
     """Render the profile as 300-DPI-style PNG bytes through lazy Pillow."""
     Image, ImageDraw, ImageFont = _import_pil()
     width_px = _integer(width_px, 'width_px', MIN_WIDTH_PX, 12000)
@@ -1058,8 +1273,11 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
     start_label = _non_empty_text('A' if start_label is None else start_label, 'start_label')
     end_label = _non_empty_text("A'" if end_label is None else end_label, 'end_label')
     markers = _normalise_markers(markers, total_length_km)
-    layout = _build_layout(distances, elevations, total_length_km,
-                           width_px, height_px, title)
+    layout = _build_layout(distances, elevations, total_length_km, width_px, height_px,
+                           title, compact=compact, font_scale=font_scale)
+    runs = _valid_runs(distances, elevations)
+    endpoints = _endpoint_label_boxes(layout, runs, start_label, end_label)
+    fonts = layout['fonts']
     scale = SUPERSAMPLE
     canvas_width = width_px * scale
     canvas_height = height_px * scale
@@ -1078,20 +1296,18 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
     def sy(elevation):
         return _map_y(elevation, layout) * scale
 
-    # Light horizontal grid first; the opaque gradient fill then hides it inside the terrain.
     for tick in layout['y_ticks']:
         y_value = sy(tick)
         draw.line([(plot_left, y_value), (plot_right, y_value)],
                   fill=style['grid'], width=max(1, scale))
-    gradient = Image.new('RGB', (canvas_width, canvas_height), style['fill_light'])
+    gradient = Image.new('RGB', (canvas_width, canvas_height), style['background'])
     gradient_draw = ImageDraw.Draw(gradient)
     for y_value in range(int(top), max(int(top) + 1, int(baseline) + 1)):
         fraction = min(max((y_value - top) / max(plot_height, 1.0), 0.0), 1.0)
         gradient_draw.line([(0, y_value), (canvas_width, y_value)],
-                           fill=_mix(style['fill_light'], style['fill_dark'], fraction))
+                           fill=_gradient_color(style['gradient_stops'], fraction))
     mask = Image.new('L', (canvas_width, canvas_height), 0)
     mask_draw = ImageDraw.Draw(mask)
-    runs = _valid_runs(distances, elevations)
     for run in runs:
         if len(run) < 2:
             continue
@@ -1111,42 +1327,52 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
         if len(run) != 1:
             continue
         x_value, y_value = sx(run[0][0]), sy(run[0][1])
-        radius = 2.4 * scale
+        radius = 2.6 * scale
         draw.ellipse([x_value - radius, y_value - radius,
                       x_value + radius, y_value + radius], fill=style['line'])
     draw.line([(plot_left, top), (plot_left, baseline)],
               fill=style['axis'], width=max(1, scale))
     draw.line([(plot_left, baseline), (plot_right, baseline)],
               fill=style['axis'], width=max(1, scale))
-    tick_font = _load_font(ImageFont, 11.5 * scale)
-    unit_font = _load_font(ImageFont, 11 * scale)
-    end_font = _load_font(ImageFont, 15 * scale, bold=True)
-    marker_font = _load_font(ImageFont, 11.5 * scale, bold=True)
-    title_font = _load_font(ImageFont, 16 * scale, bold=True)
-    tick_length = 4 * scale
+    tick_font = _load_font(ImageFont, fonts['tick'] * scale)
+    unit_font = _load_font(ImageFont, fonts['unit'] * scale)
+    end_font = _load_font(ImageFont, fonts['endpoint'] * scale, bold=True)
+    marker_font = _load_font(ImageFont, fonts['marker'] * scale, bold=True)
+    title_font = _load_font(ImageFont, fonts['title'] * scale, bold=True)
+    tick_length = layout['tick_mark'] * scale
+    label_gap = layout['label_gap'] * scale
     for tick in layout['y_ticks']:
         y_value = sy(tick)
         draw.line([(plot_left - tick_length, y_value), (plot_left, y_value)],
                   fill=style['axis'], width=max(1, scale))
-        _draw_text(draw, (plot_left - 8 * scale, y_value),
+        label_y = y_value
+        _draw_text(draw, (plot_left - label_gap, label_y),
                    _format_tick(tick, layout['y_step']), tick_font,
                    style['muted'], anchor='rm')
     for tick in layout['x_ticks']:
         x_value = sx(tick)
         draw.line([(x_value, baseline), (x_value, baseline + tick_length)],
                   fill=style['axis'], width=max(1, scale))
-        _draw_text(draw, (x_value, baseline + 18 * scale),
+        _draw_text(draw, (x_value, baseline + tick_length + 2 * scale),
                    _format_tick(tick, layout['x_step']), tick_font,
                    style['muted'], anchor='ma')
-    _draw_text(draw, (plot_right, (height_px - 9.0) * scale), 'Distance (km)',
-               unit_font, style['muted'], anchor='rs')
+    if compact:
+        _draw_text(draw, (plot_right - 4 * scale, baseline - 6 * scale),
+                   'Distance (km)', unit_font, style['muted'], anchor='rs',
+                   stroke_width=max(1, int(fonts['unit'] * 0.16 * scale)),
+                   stroke_fill=style['background'])
+        unit_x = fonts['unit'] * 0.75 * scale
+    else:
+        _draw_text(draw, (plot_right, (height_px - 9.0) * scale), 'Distance (km)',
+                   unit_font, style['muted'], anchor='rs')
+        unit_x = 16.0 * scale
     _draw_vertical_text(
         canvas, Image, ImageDraw,
-        (16 * scale, (layout['top'] + layout['plot_height'] * 0.5) * scale),
+        (unit_x, (layout['top'] + layout['plot_height'] * 0.5) * scale),
         'Elevation (m)', unit_font, style['muted'])
-    if title:
-        _draw_text(draw, (plot_left, 27 * scale), title, title_font,
-                   style['text'], anchor='ls')
+    if title and not layout['title_inside']:
+        _draw_text(draw, (plot_left, fonts['title'] * 1.05 * scale), title,
+                   title_font, style['text'], anchor='ls')
     for marker in markers:
         x_value = sx(marker['distance_km'])
         elevation = _elevation_at(distances, elevations, marker['distance_km'])
@@ -1155,32 +1381,57 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
                           dash=5 * scale, gap=4 * scale)
         if elevation is not None:
             y_value = sy(elevation)
-            radius = 3 * scale
+            radius = 3.2 * scale
             draw.ellipse([x_value - radius, y_value - radius,
                           x_value + radius, y_value + radius],
                          fill=style['marker'], outline=style['background'],
                          width=max(1, scale))
-        anchor = 'ma'
-        if x_value < plot_left + 34 * scale:
-            anchor = 'la'
-        elif x_value > plot_right - 34 * scale:
-            anchor = 'ra'
-        _draw_text(draw, (x_value, (layout['top'] - 8) * scale),
-                   marker['label'], marker_font, style['marker'], anchor=anchor)
-    start_x = sx(runs[0][0][0])
-    start_y = sy(runs[0][0][1])
-    end_x = sx(runs[-1][-1][0])
-    end_y = sy(runs[-1][-1][1])
-    start_label_y = max((layout['top'] + 14.0) * scale, start_y - 12 * scale)
-    end_label_y = max((layout['top'] + 14.0) * scale, end_y - 12 * scale)
-    for x_value, y_value in ((start_x, start_y), (end_x, end_y)):
-        radius = 3.2 * scale
+        marker_stroke = max(1, int(fonts['marker'] * 0.2 * scale))
+        if compact:
+            text_length = _text_width_px(marker['label'], fonts['marker']) * scale
+            center_y = top + 6 * scale + text_length / 2.0
+            if text_length < plot_height - 8 * scale:
+                center_y = min(max(center_y, top + text_length / 2.0 + 4 * scale),
+                               baseline - text_length / 2.0 - 4 * scale)
+            _draw_vertical_text(
+                canvas, Image, ImageDraw,
+                (x_value + fonts['marker'] * 0.34 * scale, center_y),
+                marker['label'], marker_font, style['marker'],
+                stroke_width=marker_stroke)
+        else:
+            anchor = 'ma'
+            if x_value < plot_left + 40 * scale:
+                anchor = 'la'
+            elif x_value > plot_right - 40 * scale:
+                anchor = 'ra'
+            _draw_text(draw, (x_value, (layout['top'] - 8) * scale),
+                       marker['label'], marker_font, style['marker'], anchor=anchor,
+                       stroke_width=marker_stroke, stroke_fill=style['background'])
+    for endpoint in (endpoints['start'], endpoints['end']):
+        box = [value * scale for value in endpoint['box']]
+        width = box[2] - box[0]
+        height = box[3] - box[1]
+        radius = min(height * 0.48, width * 0.35)
+        _draw_capsule(draw, [box[0], box[1], box[2], box[3]], radius,
+                      style['background'], style['line'], max(1, int(scale * 0.9)))
+        _draw_text(draw, ((box[0] + box[2]) * 0.5, (box[1] + box[3]) * 0.5),
+                   endpoint['text'], end_font, style['line'], anchor='mm')
+    for endpoint in (endpoints['start'], endpoints['end']):
+        x_value, y_value = endpoint['point'][0] * scale, endpoint['point'][1] * scale
+        radius = 3.4 * scale
         draw.ellipse([x_value - radius, y_value - radius,
                       x_value + radius, y_value + radius], fill=style['line'])
-    _draw_text(draw, (start_x, start_label_y), start_label, end_font,
-               style['line'], anchor='ls')
-    _draw_text(draw, (end_x, end_label_y), end_label, end_font,
-               style['line'], anchor='rs')
+    if title and layout['title_inside']:
+        title_width = (_text_width_px(title, fonts['title']) + fonts['title'] * 0.7) * scale
+        box_x = (layout['left'] + 6.0) * scale
+        box_y = (layout['top'] + 6.0) * scale
+        box_height = (fonts['title'] * 1.18 + fonts['title'] * 0.36) * scale
+        _draw_capsule(
+            draw, [box_x, box_y, box_x + title_width, box_y + box_height],
+            box_height * 0.24, style['background'], style['grid'], max(1, scale))
+        _draw_text(draw, (box_x + fonts['title'] * 0.35 * scale,
+                          box_y + box_height * 0.5),
+                   title, title_font, style['text'], anchor='lm')
     final = canvas.resize(
         (width_px, height_px),
         getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', 1))
@@ -1254,7 +1505,9 @@ def generate_terrain_profile(
         palette=None,
         fill_rgb=None,
         line_rgb=None,
-        nodata_value=None):
+        nodata_value=None,
+        compact=True,
+        font_scale=1.0):
     """Sample, summarise and render one terrain profile.
 
     Provide exactly one input mode: ``dem_path`` + ``line_coords``, or
@@ -1275,6 +1528,11 @@ def generate_terrain_profile(
     dpi = _integer(dpi, 'dpi', 72, 2400)
     if not isinstance(coords_wgs84, bool):
         raise TerrainProfileError('coords_wgs84 must be a boolean')
+    if not isinstance(compact, bool):
+        raise TerrainProfileError('compact must be a boolean')
+    font_scale = _finite_number(font_scale, 'font_scale')
+    if font_scale < 0.5 or font_scale > 3.0:
+        raise TerrainProfileError('font_scale must be within 0.5..3.0')
     title = None if title is None or not str(title).strip() else str(title).strip()
     start_label = _non_empty_text('A' if start_label is None else start_label, 'start_label')
     end_label = _non_empty_text("A'" if end_label is None else end_label, 'end_label')
@@ -1345,19 +1603,50 @@ def generate_terrain_profile(
             item['y'] = float(profile['y'][index])
         samples.append(item)
 
+    layout = _build_layout(distances, elevations, statistics['total_length_km'],
+                           width_px, height_px, title, compact=compact,
+                           font_scale=font_scale)
+    endpoints = _endpoint_label_boxes(layout, _valid_runs(distances, elevations),
+                                      start_label, end_label)
+    chart = {
+        'width_px': width_px,
+        'height_px': height_px,
+        'compact': compact,
+        'font_scale': font_scale,
+        'title_inside_plot': layout['title_inside'],
+        'plot_area_ratio': layout['plot_area_ratio'],
+        'margins_px': {
+            'left': layout['left'],
+            'right': layout['right'],
+            'top': layout['top'],
+            'bottom': layout['bottom'],
+        },
+        'plot_px': {
+            'width': layout['plot_width'],
+            'height': layout['plot_height'],
+        },
+        'fonts_px': dict(layout['fonts']),
+        'endpoint_labels': {
+            'start': endpoints['start'],
+            'end': endpoints['end'],
+        },
+        'endpoint_label_safe': endpoints['safe'],
+    }
+
     if svg_path is not None:
         svg_text = render_profile_svg(
             samples, statistics['total_length_km'], width_px=width_px,
             height_px=height_px, title=title, start_label=start_label,
             end_label=end_label, markers=markers, palette=style.copy(),
-            line_rgb=None)
+            line_rgb=None, compact=compact, font_scale=font_scale)
     else:
         svg_text = None
     if png_path is not None:
         png_bytes = render_profile_png(
             samples, statistics['total_length_km'], width_px=width_px,
             height_px=height_px, dpi=dpi, title=title, start_label=start_label,
-            end_label=end_label, markers=markers, palette=style.copy())
+            end_label=end_label, markers=markers, palette=style.copy(),
+            compact=compact, font_scale=font_scale)
     else:
         png_bytes = None
 
@@ -1377,6 +1666,8 @@ def generate_terrain_profile(
             'width_px': width_px,
             'height_px': height_px,
             'dpi': dpi,
+            'compact': compact,
+            'font_scale': font_scale,
             'start_label': start_label,
             'end_label': end_label,
             'palette': (palette if isinstance(palette, str) else
@@ -1385,6 +1676,7 @@ def generate_terrain_profile(
             'output_png': str(png_path) if png_path is not None else None,
         },
         'outputs': outputs,
+        'chart': chart,
         'warnings': [],
         'markers': _normalise_markers(markers, statistics['total_length_km']),
         'samples': samples,
@@ -1411,6 +1703,13 @@ def main(argv=None):
     parser.add_argument('--dpi', type=int, default=None)
     parser.add_argument('--title')
     parser.add_argument('--palette')
+    parser.add_argument('--font-scale', type=float, default=None,
+                        help='Multiply the publication-grade base font sizes')
+    parser.add_argument('--compact-profile', dest='compact_profile', action='store_true',
+                        default=None, help='Use tight card margins (default)')
+    parser.add_argument('--no-compact-profile', dest='compact_profile',
+                        action='store_false', default=None,
+                        help='Use generous poster margins')
     parser.add_argument('--compact', action='store_true', help='Compact JSON output')
     args = parser.parse_args(argv)
 
@@ -1448,6 +1747,8 @@ def main(argv=None):
         fill_rgb=options.get('fill_rgb'),
         line_rgb=options.get('line_rgb'),
         nodata_value=options.get('nodata_value'),
+        compact=choose(args.compact_profile, 'compact', True),
+        font_scale=choose(args.font_scale, 'font_scale', 1.0),
     )
     text = json.dumps(result, ensure_ascii=False, default=str,
                       indent=None if args.compact else 2)
@@ -1466,10 +1767,15 @@ TERRAIN_PROFILE_TOOL_SCHEMA = {
         'equidistant points and read with NumPy bilinear interpolation that handles NoData; '
         '(b) fully offline array mode with distances_km + elevations_m (no GDAL needed). '
         'Renders a publication-style profile to output_svg (dependency-free SVG vector, '
-        'works everywhere) and/or output_png (lazy Pillow, 300-DPI-style, default 1200x360): '
-        'soft low-saturation fill, dark terrain outline, integer tick axes, start_label/'
-        'end_label (default A / A\'), optional landmark markers [{distance_km, label}], and '
-        'palette/fill_rgb/line_rgb colour control.'
+        'works everywhere) and/or output_png (lazy Pillow, 300-DPI-style, default 1400x460): '
+        'publication-grade 8-10 pt tick/marker/title typography at a 120-150 mm card width, '
+        'compact=True tight margins (80%+ plot area), font_scale for further print-size tuning, '
+        'round white A/A\' endpoint capsules that never collide with steep terrain, soft '
+        'low-saturation fill, dark terrain outline, integer tick axes, optional landmark '
+        'markers [{distance_km, label}], and palette/fill_rgb/line_rgb colour control. Use '
+        'palette="hypsometric" (or "nature_hypsometric") for a DEM-aligned valley-to-ridge '
+        'hypsometric ramp, then insert the PNG with pro_add_layout_picture and self-check with '
+        'pro_live_export(return_preview=true).'
     ),
     'inputSchema': {
         'type': 'object',
@@ -1513,9 +1819,17 @@ TERRAIN_PROFILE_TOOL_SCHEMA = {
                 'type': 'string',
                 'description': 'Write a 300-DPI-style PNG profile here (needs Pillow).',
             },
-            'width_px': {'type': 'integer', 'minimum': MIN_WIDTH_PX, 'default': 1200},
-            'height_px': {'type': 'integer', 'minimum': MIN_HEIGHT_PX, 'default': 360},
+            'width_px': {'type': 'integer', 'minimum': MIN_WIDTH_PX, 'default': 1400},
+            'height_px': {'type': 'integer', 'minimum': MIN_HEIGHT_PX, 'default': 460},
             'dpi': {'type': 'integer', 'minimum': 72, 'maximum': 2400, 'default': 300},
+            'compact': {
+                'type': 'boolean', 'default': True,
+                'description': 'Tight card margins so the plot fills 80%+ of the image.',
+            },
+            'font_scale': {
+                'type': 'number', 'minimum': 0.5, 'maximum': 3.0, 'default': 1.0,
+                'description': 'Multiplier for the publication-grade base font sizes.',
+            },
             'title': {'type': 'string', 'description': 'Optional profile title.'},
             'start_label': {'type': 'string', 'default': 'A'},
             'end_label': {'type': 'string', 'default': "A'"},
@@ -1534,7 +1848,8 @@ TERRAIN_PROFILE_TOOL_SCHEMA = {
             },
             'palette': {
                 'type': 'string', 'enum': sorted(PALETTES),
-                'description': 'Built-in low-saturation palette (default academic_teal).',
+                'description': ('Built-in low-saturation palette (default academic_teal); '
+                                'hypsometric / nature_hypsometric give a valley-to-ridge DEM ramp.'),
             },
             'fill_rgb': {
                 'type': 'array', 'minItems': 3, 'maxItems': 3,

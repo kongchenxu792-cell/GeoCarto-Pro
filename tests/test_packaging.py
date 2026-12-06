@@ -121,6 +121,35 @@ class AssetResolutionTests(unittest.TestCase):
             )
             self.assertIsInstance(json.loads(packaged.read_text(encoding="utf-8")), dict)
 
+    def test_composite_template_declares_the_top_journal_defaults(self):
+        canonical = json.loads((ROOT / "assets" / "academic-templates.json")
+                               .read_text(encoding="utf-8"))
+        packaged = json.loads((SRC / "geocarto_pro" / "assets" / "academic-templates.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(canonical, packaged)
+        self.assertEqual(len(canonical["templates"]), 4)
+        entries = canonical.get("composite_templates")
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["name"], "top_journal_composite")
+        self.assertEqual(entry["aliases"],
+                         ["顶刊复合", "nature", "stoten", "study_area", "top_journal"])
+        self.assertEqual(entry["recommended_palette"], "nature_hypsometric")
+        from geocarto_pro import terrain_profile
+        self.assertIn(entry["recommended_palette"], terrain_profile.PALETTES)
+        defaults = entry["layout_defaults"]
+        self.assertEqual(defaults["basemap"], "world_hillshade_light")
+        self.assertEqual(defaults["legend_position"], "bottom")
+        self.assertEqual(defaults["legend_columns"], 3)
+        self.assertIn("legend_heading", defaults)
+        self.assertIn("legend_exclude_layers", defaults)
+        self.assertEqual(defaults["locator_extent"], [73.0, 17.0, 136.0, 54.0])
+        self.assertEqual(defaults["locator_background_rgb"], [222, 236, 247])
+        self.assertGreater(defaults["graticule_safe_margin_mm"], 0)
+        self.assertTrue(entry["profile_defaults"]["compact"])
+        self.assertTrue(entry["profile_defaults"]["return_preview"])
+        self.assertEqual(entry["profile_defaults"]["palette"], "hypsometric")
+
     def test_asset_path_uses_repository_copy_in_source_checkout(self):
         for name in ASSET_NAMES:
             self.assertEqual(_paths.asset_path(name), ROOT / "assets" / name)
