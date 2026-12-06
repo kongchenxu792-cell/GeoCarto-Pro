@@ -247,6 +247,7 @@ namespace GeoCartoBridge
                 case "/layout/save_template": return "保存 .pagx 学术布局模板";
                 case "/layout/assemble_multipanel": return "装配多图框学术组合版面（三联/双联/多期网格）";
                 case "/layout/tweak_element": return "微调布局元素（平移/尺寸/文本/显隐）";
+                case "/layout/add_picture": return "插入布局图片（剖面图/统计图嵌板）";
                 case "/": return "处理桥接请求";
                 default: return "处理请求 " + NormalizePath(path);
             }
@@ -288,6 +289,9 @@ namespace GeoCartoBridge
                     break;
                 case BridgeContract.Codes.LayoutAssembleFailed:
                     hint = "学术版面装配失败。请确认布局与地图都存在，frame_rect 尺寸合法，并检查 ArcGIS 2D 样式库是否可用。";
+                    break;
+                case BridgeContract.Codes.PictureFailed:
+                    hint = "布局图片插入失败。请确认 image_path 为本机存在的 PNG/JPG/BMP/TIFF，rect 宽高为正，且目标布局已创建。";
                     break;
                 case BridgeContract.Codes.InvalidRequest:
                     hint = "请求参数不合法。请核对必填字段、取值范围与数据类型（如 frame_rect 的宽高必须为正）。";

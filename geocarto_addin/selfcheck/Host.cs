@@ -51,6 +51,8 @@ namespace GeoCartoBridge.SelfCheck
         private readonly Dictionary<string, int> _layoutElementCounts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, FakeElement>> _layoutElements =
             new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<Dictionary<string, object?>>> _pictures =
+            new(StringComparer.Ordinal);
         private bool _projectOpen;
         private string? _projectPath;
 
@@ -343,8 +345,43 @@ namespace GeoCartoBridge.SelfCheck
                 BridgeBody.RgbArray(body, "colors", breaks.Count - 1);
                 classes = breaks.Count - 1;
             }
+            else if (styleKind == "raster_stretch")
+            {
+                BridgeBody.RgbArrayAtLeast(body, "colors", 2);
+                var minimum = BridgeBody.OptionalNumber(body, "min_value");
+                var maximum = BridgeBody.OptionalNumber(body, "max_value");
+                if (minimum.HasValue != maximum.HasValue)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "min_value and max_value must be provided together");
+                }
+                if (minimum.HasValue && maximum.HasValue && !(maximum.Value > minimum.Value))
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "max_value must be greater than min_value");
+                }
+                BridgeBody.OptionalText(body, "label_low");
+                BridgeBody.OptionalText(body, "label_high");
+            }
+            else if (styleKind == "polygon_hatch")
+            {
+                BridgeBody.Rgb(body, "hatch_rgb", BridgeBody.Rgb(body, "outline_rgb", new[] { 25, 25, 25 }));
+                BridgeBody.Number(body, "hatch_angle_deg", 45.0);
+                BridgeBody.PositiveNumber(body, "hatch_separation_pt", 4.5);
+                BridgeBody.PositiveNumber(body, "hatch_width_pt", 0.8);
+                BridgeBody.PositiveNumber(body, "outline_width_pt", 1.0);
+            }
             else if (styleKind == "point_symbol" || styleKind == "line_symbol")
             {
+                if (styleKind == "point_symbol")
+                {
+                    var marker = (BridgeBody.OptionalText(body, "marker_style") ?? "circle").Trim().ToLowerInvariant();
+                    if (Array.IndexOf(BridgeContract.MarkerStyles, marker) < 0)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "marker_style must be one of " + string.Join(", ", BridgeContract.MarkerStyles));
+                    }
+                }
                 var fld = BridgeBody.OptionalText(body, "field");
                 if (!string.IsNullOrWhiteSpace(fld))
                 {
@@ -580,6 +617,71 @@ namespace GeoCartoBridge.SelfCheck
                 ["text"] = element.Text,
                 ["tweaked"] = true,
             });
+        }
+
+        public Task<object> AddLayoutPictureAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            var imageText = BridgeBody.RequiredText(body, "image_path");
+            var imagePath = Path.GetFullPath(imageText.Trim());
+            var rect = BridgeBody.Rect(body, "rect", Array.Empty<double>());
+            if (rect.Length != 4)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "rect must be [x_mm, y_mm, width_mm, height_mm]");
+            }
+            var nameRaw = BridgeBody.OptionalText(body, "name");
+            var elementName = string.IsNullOrWhiteSpace(nameRaw) ? "picture" : nameRaw!.Trim();
+            var extension = Path.GetExtension(imagePath).ToLowerInvariant();
+            if (extension != ".png" && extension != ".jpg" && extension != ".jpeg"
+                && extension != ".bmp" && extension != ".tif" && extension != ".tiff")
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "image_path must be a PNG, JPG, BMP or TIFF file");
+            }
+            if (!File.Exists(imagePath))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "image_path does not exist: " + imagePath);
+            }
+            var hasCard = HasProperty(body, "border_rgb") || HasProperty(body, "border_width_pt")
+                          || HasProperty(body, "background_rgb");
+            BridgeBody.Rgb(body, "border_rgb", new[] { 90, 90, 90 });
+            BridgeBody.PositiveNumber(body, "border_width_pt", 0.8);
+            BridgeBody.Rgb(body, "background_rgb", new[] { 255, 255, 255 });
+            RequireProject();
+            if (!_layouts.ContainsKey(layoutName))
+            {
+                throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                          "Layout '" + layoutName + "' does not exist");
+            }
+            if (!_pictures.TryGetValue(layoutName, out var pictures))
+            {
+                pictures = new List<Dictionary<string, object?>>();
+                _pictures[layoutName] = pictures;
+            }
+            pictures.RemoveAll(row => string.Equals(row["element"] as string, elementName, StringComparison.Ordinal));
+            pictures.Add(new Dictionary<string, object?>
+            {
+                ["element"] = elementName,
+                ["image_path"] = imagePath,
+                ["rect"] = rect,
+            });
+            return Task.FromResult((object)new Dictionary<string, object?>
+            {
+                ["layout"] = layoutName,
+                ["element"] = elementName,
+                ["image_path"] = imagePath,
+                ["rect"] = rect,
+                ["card"] = hasCard,
+                ["created"] = true,
+            });
+        }
+
+        private static bool HasProperty(JsonElement body, string key)
+        {
+            return body.ValueKind == JsonValueKind.Object && body.TryGetProperty(key, out var value)
+                   && value.ValueKind != JsonValueKind.Null;
         }
 
         private static FakeElement ElementFromRect(double[] rect, double fallbackWidth, double fallbackHeight)

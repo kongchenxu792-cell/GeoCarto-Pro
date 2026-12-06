@@ -5,8 +5,8 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 （`scripts/pro_http_bridge.py` 的 `ProHttpBridgeClient`）与 MCP Server。
 
 - 命名空间：`GeoCartoBridge`，独立自研架构，基于标准 Localhost HTTP + JSON 信封通信。
-- 协议：与 `pro_http_bridge.py` 的端点、统一 JSON 信封和错误码逐条对齐；v0.4.0 提供 **14 个端点**
-  与 7 类原生 CIM 图层符号化（含空间统计冷热点/LISA、GWR 分级面、分级水系、驻地点符号与多图框学术版面）。
+- 协议：与 `pro_http_bridge.py` 的端点、统一 JSON 信封和错误码逐条对齐；v0.6.0 提供 **15 个端点**
+  与 9 类原生 CIM 图层符号化（含空间统计冷热点/LISA、GWR 分级面、分级水系、驻地点符号与多图框学术版面）。
 - 依赖：只有 .NET 内置库（`HttpListener`、`System.Text.Json`、`CryptographicOperations`）和本机 ArcGIS Pro
   自带的官方 SDK 程序集（编译期引用，`Private=false`，不随包分发）。
 
@@ -16,12 +16,12 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 | --- | --- |
 | `GeoCartoBridge.csproj` | 工程文件：注册表读取 Pro 安装目录、6+1 个官方 SDK 引用、框架版本检查 |
 | `Config.daml` | Add-In 元数据与 Ribbon 注册：`<modules><insertModule autoLoad="true">` → `<groups><group>` / `<controls><button>`（Esri DAML 区分大小写） |
-| `BridgeContract.cs` | 协议常量（14 个端点、错误码、环境变量名、Agent 请求头）、JSON 信封、请求体校验、`BridgeException` |
-| `IProOperationExecutor.cs` | HTTP 层与 Pro 操作层之间的接口（14 个方法） |
+| `BridgeContract.cs` | 协议常量（15 个端点、错误码、环境变量名、Agent 请求头）、JSON 信封、请求体校验、`BridgeException` |
+| `IProOperationExecutor.cs` | HTTP 层与 Pro 操作层之间的接口（15 个方法） |
 | `BridgeEnvironment.cs` | 环境变量（端口、Token）、会话文件路径、日志 |
 | `HttpBridgeServer.cs` | 纯 HTTP 层：`HttpListener`、常量时间鉴权、Agent 请求头解码、路由、信封、会话文件、请求遥测；不含任何 Pro 类型 |
-| `BridgeTelemetry.cs` | 线程安全环形队列（最近 200 条）、请求计数、执行中活动、Agent 身份、14 端点中文步骤名、错误码中文诊断、`bridge.log` 追加、`Updated` 事件、Token 脱敏 |
-| `ProOperations.cs` | `IProOperationExecutor` 的 Pro SDK 实现（14 个端点）；Pro 访问在 `QueuedTask.Run` 内，工程生命周期与窗格创建走 WPF UI 线程 |
+| `BridgeTelemetry.cs` | 线程安全环形队列（最近 200 条）、请求计数、执行中活动、Agent 身份、15 端点中文步骤名、错误码中文诊断、`bridge.log` 追加、`Updated` 事件、Token 脱敏 |
+| `ProOperations.cs` | `IProOperationExecutor` 的 Pro SDK 实现（15 个端点）；Pro 访问在 `QueuedTask.Run` 内，工程生命周期与窗格创建走 WPF UI 线程 |
 | `AcademicLayoutBuilder.cs` | `/layout/assemble_academic` 的原生学术要素装配（图廓、图框、标题、注记、图例、比例尺、指北针、区位图），并套用 `template_style`（比例尺单位/分格、图例条目、经纬网样式、注记与图廓参数） |
 | `BridgeConsoleWindow.cs` | 纯 C# WPF 非模态控制台：服务/Agent 双状态卡片、实时步骤进度、故障诊断横幅、中文日志表、置顶开关 |
 | `GeoCartoModule.cs` | Pro 启动时启服务、退出时停服务；异常只记日志，不影响 Pro |
@@ -42,11 +42,12 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 | POST | `/layout/export` | `PNGFormat` / `PDFFormat` 导出，校验 `dpi > 0` | `LAYOUT_NOT_FOUND` (404) |
 | POST | `/project/save` | `Project.Current.SaveAsync()` | `NO_OPEN_PROJECT` (409) |
 | POST | `/arcpy/run` | 白名单动作映射到固定 GP 工具 | `UNSUPPORTED_ACTION` (400) |
-| POST | `/layer/style` | 原生 CIM 分级 / 唯一值 / 空心边界符号 | `LAYER_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
+| POST | `/layer/style` | 9 类原生 CIM 渲染：分级 / 唯一值 / 连续拉伸 / 空心边界 / 斜线阴影 / 多形状点位 / 分级水系与沿线标注 | `LAYER_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
 | POST | `/layout/assemble_academic` | 在指定布局上装配原生可拖改的学术要素，可带 `template_style` | `LAYOUT_NOT_FOUND` (404)、`MAP_NOT_FOUND` (404) |
 | POST | `/layout/save_template` | 用 `Layout.SaveAsFile` 把布局保存为 `.pagx`，返回真实字节数 | `LAYOUT_NOT_FOUND` (404)、`EXPORT_FAILED` (500) |
 | POST | `/layout/assemble_multipanel` | 装配多图框学术组合版面（三联研究区/双联引线/南海插图/多期网格，含外缘经纬网与多列图例）；`clear_existing` 默认装配前清空旧元素 | `LAYOUT_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
 | POST | `/layout/tweak_element` | 按元素名热修平移/尺寸/文本/显隐（可同步 `<name>_background`），无需整版重拼 | `LAYOUT_NOT_FOUND` (404)、`ELEMENT_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
+| POST | `/layout/add_picture` | 把本地 PNG/JPG/BMP/TIFF（高程剖面 A-A'、统计嵌板）按 `rect` 插入布局，可带白底细边框卡片 | `LAYOUT_NOT_FOUND` (404)、`INVALID_REQUEST` (400)、`PICTURE_FAILED` (500) |
 
 统一信封：`{"ok": bool, "api_version": "1.0", "data": ..., "error": {"code", "message"} | null, "elapsed_ms": number}`。
 通用错误码：`AUTH_FAILED` (401)、`INVALID_JSON` (400)、`INVALID_REQUEST` (400)、`NOT_FOUND` (404)、
@@ -66,11 +67,16 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 
 | 字段 | 说明 |
 | --- | --- |
-| `map_name` / `layer_name` / `style_kind` | 必填；`style_kind` 为 `raster_classify`、`raster_unique` 或 `polygon_outline` |
+| `map_name` / `layer_name` / `style_kind` | 必填；`style_kind` 为 `raster_classify`、`raster_unique`、`raster_stretch`、`polygon_outline`、`polygon_unique`、`polygon_graduated`、`polygon_hatch`、`point_symbol`、`line_symbol` |
 | `breaks` / `labels` / `colors` | `raster_classify`：严格递增断点、可选逐级标签、逐级 RGB |
 | `unique_values` | `raster_unique`：`[[code, label, [r, g, b]], ...]` |
 | `outline_rgb` / `outline_width_pt` | `polygon_outline`：空心填充 + 指定边线颜色与线宽（默认 `[25,25,25]` / `1.2`） |
-| `transparency` / `resampling` | 可选：透明度 0..100、`bilinear`/`nearest`/`cubic` 重采样 |
+| `min_value` / `max_value` / `label_low` / `label_high` | `raster_stretch`：自定义拉伸上下限与连续色条两端标签（默认 `MinimumMaximum` + `bilinear`） |
+| `marker_style` | `point_symbol`：`circle` / `double_circle` / `square` / `triangle` / `diamond` / `star` / `cross` / `plus`（`city_seat` 兼容保留） |
+| `label_field` / `label_font` / `label_size_pt` / `label_color_rgb` | 点/线/面标注；线要素使用白晕圈 + 沿线弯曲放置 |
+| `hatch_rgb` / `hatch_angle_deg` / `hatch_separation_pt` / `hatch_width_pt` | `polygon_hatch`：斜线颜色（默认同 `outline_rgb`）、角度（45°）、间距（4.5 pt）、线宽（0.8 pt） |
+| `fill_rgb` / `fill_alpha` | 面状底层填充；`polygon_hatch` 默认透明（`fill_alpha=0`） |
+| `transparency` / `resampling` / `blend_mode` | 可选：透明度 0..100、`bilinear`/`nearest`/`cubic` 重采样、`multiply` 等融合模式 |
 
 返回：`{"map","layer","style_kind","classes","styled":true}`。
 
@@ -96,6 +102,13 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 `<element_name>_background` 背景框，会同步平移与显隐。返回
 `{"layout","element","x_mm","y_mm","width_mm","height_mm","visible","text","tweaked":true}`；
 元素不存在返回 `404 ELEMENT_NOT_FOUND`（错误消息含可用元素名）。
+
+### `/layout/add_picture` 请求体
+
+`layout_name`、`image_path`（本地 PNG/JPG/BMP/TIFF）、`rect`（`[x_mm, y_mm, width_mm, height_mm]`）必填；
+`name` 默认 `picture`。可选 `border_rgb` / `border_width_pt` / `background_rgb` 生成白底细边框卡片，
+用于高程剖面 A-A' 或外部统计图嵌板。返回
+`{"layout","element","image_path","rect","card","created":true}`；缺失图片或非法 rect 为 400。
 
 ## 实时状态与日志窗口
 
@@ -182,7 +195,7 @@ dotnet <artifacts>\bin\SelfCheck\release\GeoCartoBridge.SelfCheck.dll 0
 ```
 
 自检宿主用内存执行器运行真实的 `HttpBridgeServer`，打印 `LISTENING <port>` 后等待标准输入关闭。
-`tests/test_addin_build.py` 会启动它，验证 14 个端点、Agent 遥测、`.pagx` 模板与错误码（Python 客户端部分覆盖其 12 个 POST 端点）。
+`tests/test_addin_build.py` 会启动它，验证 15 个端点、Agent 遥测、`.pagx` 模板与错误码（Python 客户端部分覆盖其 13 个 POST 端点）。
 
 ## 已知限制 / 待实机确认
 
