@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using GeoCartoBridge;
@@ -48,8 +49,22 @@ namespace GeoCartoBridge.SelfCheck
         private readonly Dictionary<string, List<Dictionary<string, object?>>> _maps = new(StringComparer.Ordinal);
         private readonly Dictionary<string, double[]> _layouts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _layoutElementCounts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Dictionary<string, FakeElement>> _layoutElements =
+            new(StringComparer.Ordinal);
         private bool _projectOpen;
         private string? _projectPath;
+
+        /// <summary>In-memory element used by the /layout/tweak_element self-check.</summary>
+        private sealed class FakeElement
+        {
+            public double X { get; set; }
+            public double Y { get; set; }
+            public double Width { get; set; }
+            public double Height { get; set; }
+            public bool Visible { get; set; } = true;
+            public bool IsText { get; set; }
+            public string? Text { get; set; }
+        }
 
         public Task<object> HealthAsync()
         {
@@ -413,6 +428,7 @@ namespace GeoCartoBridge.SelfCheck
             {
                 created.Add("north_arrow");
             }
+            SeedAcademicElements(options, created);
             var cleared = options.ClearExisting && _layoutElementCounts.TryGetValue(options.LayoutName, out var previous)
                 ? previous
                 : 0;
@@ -455,6 +471,7 @@ namespace GeoCartoBridge.SelfCheck
             foreach (var sb in options.Scalebars) created.Add(sb.Name);
             foreach (var na in options.NorthArrows) created.Add(na.Name);
             for (var i = 0; i < options.ConnectorLines.Count; i++) created.Add("connector_" + (i + 1));
+            SeedMultipanelElements(options);
             var cleared = options.ClearExisting && _layoutElementCounts.TryGetValue(options.LayoutName, out var previous)
                 ? previous
                 : 0;
@@ -469,6 +486,216 @@ namespace GeoCartoBridge.SelfCheck
                 ["warnings"] = warnings,
                 ["assembled"] = true,
             });
+        }
+
+        public Task<object> TweakLayoutElementAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            var elementName = BridgeBody.RequiredText(body, "element_name");
+            var includeBackground = BridgeBody.Boolean(body, "include_background", true);
+            var dx = BridgeBody.OptionalNumber(body, "dx_mm");
+            var dy = BridgeBody.OptionalNumber(body, "dy_mm");
+            var absoluteX = BridgeBody.OptionalNumber(body, "x_mm");
+            var absoluteY = BridgeBody.OptionalNumber(body, "y_mm");
+            var absoluteWidth = BridgeBody.OptionalNumber(body, "width_mm");
+            var absoluteHeight = BridgeBody.OptionalNumber(body, "height_mm");
+            var text = BridgeBody.OptionalText(body, "text");
+            var visible = BridgeBody.OptionalBoolean(body, "visible");
+            if (dx == null && dy == null && absoluteX == null && absoluteY == null
+                && absoluteWidth == null && absoluteHeight == null && text == null && visible == null)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, text, visible is required");
+            }
+            if ((absoluteWidth.HasValue && absoluteWidth.Value <= 0.0)
+                || (absoluteHeight.HasValue && absoluteHeight.Value <= 0.0))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "width_mm and height_mm must be positive");
+            }
+            RequireProject();
+            if (!_layouts.ContainsKey(layoutName))
+            {
+                throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                          "Layout '" + layoutName + "' does not exist");
+            }
+            if (!_layoutElements.TryGetValue(layoutName, out var elements)
+                || !elements.TryGetValue(elementName, out var element))
+            {
+                var available = _layoutElements.TryGetValue(layoutName, out var known)
+                    ? string.Join(", ", known.Keys.Take(12))
+                    : string.Empty;
+                throw new BridgeException(404, BridgeContract.Codes.ElementNotFound,
+                                          "Element '" + elementName + "' does not exist in layout '"
+                                          + layoutName + "'."
+                                          + (available.Length == 0 ? string.Empty : " Available elements: " + available));
+            }
+            var oldX = element.X;
+            var oldY = element.Y;
+            var x = element.X;
+            var y = element.Y;
+            var width = element.Width;
+            var height = element.Height;
+            if (dx.HasValue) x += dx.Value;
+            if (dy.HasValue) y += dy.Value;
+            if (absoluteX.HasValue) x = absoluteX.Value;
+            if (absoluteY.HasValue) y = absoluteY.Value;
+            if (absoluteWidth.HasValue) width = absoluteWidth.Value;
+            if (absoluteHeight.HasValue) height = absoluteHeight.Value;
+            if (text != null && !element.IsText)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "'" + elementName + "' is not a text element; text can only be changed on title/source_note/crs_note elements");
+            }
+            var deltaX = x - oldX;
+            var deltaY = y - oldY;
+            element.X = x;
+            element.Y = y;
+            element.Width = width;
+            element.Height = height;
+            if (text != null) element.Text = text;
+            if (visible.HasValue) element.Visible = visible.Value;
+            if (includeBackground)
+            {
+                if (!elements.TryGetValue(elementName + "_background", out var background))
+                {
+                    elements.TryGetValue(elementName + "_bg", out background);
+                }
+                if (background != null)
+                {
+                    background.X += deltaX;
+                    background.Y += deltaY;
+                    if (visible.HasValue) background.Visible = visible.Value;
+                }
+            }
+            return Task.FromResult((object)new Dictionary<string, object?>
+            {
+                ["layout"] = layoutName,
+                ["element"] = elementName,
+                ["x_mm"] = element.X,
+                ["y_mm"] = element.Y,
+                ["width_mm"] = element.Width,
+                ["height_mm"] = element.Height,
+                ["visible"] = element.Visible,
+                ["text"] = element.Text,
+                ["tweaked"] = true,
+            });
+        }
+
+        private static FakeElement ElementFromRect(double[] rect, double fallbackWidth, double fallbackHeight)
+        {
+            if (rect == null || rect.Length != 4)
+            {
+                return new FakeElement { X = 20.0, Y = 20.0, Width = fallbackWidth, Height = fallbackHeight };
+            }
+            return new FakeElement
+            {
+                X = rect[0],
+                Y = rect[1],
+                Width = rect[2],
+                Height = rect[3],
+            };
+        }
+
+        private static FakeElement CloneElement(FakeElement source)
+        {
+            return new FakeElement
+            {
+                X = source.X, Y = source.Y, Width = source.Width, Height = source.Height,
+                Visible = source.Visible, IsText = source.IsText, Text = source.Text,
+            };
+        }
+
+        private void SeedAcademicElements(AcademicLayoutOptions options, List<string> created)
+        {
+            var elements = new Dictionary<string, FakeElement>(StringComparer.Ordinal);
+            foreach (var name in created)
+            {
+                elements[name] = new FakeElement { X = 20.0, Y = 20.0, Width = 60.0, Height = 30.0 };
+            }
+            elements["map_frame"] = ElementFromRect(options.FrameRect, 368.4, 242.4);
+            elements["title"] = new FakeElement
+            {
+                X = options.FrameRect[0] + options.FrameRect[2] / 2.0,
+                Y = options.FrameRect[1] + options.FrameRect[3],
+                Width = 200.0, Height = 14.0, IsText = true, Text = options.Title,
+            };
+            if (!string.IsNullOrWhiteSpace(options.SourceNote))
+            {
+                elements["source_note"] = new FakeElement
+                {
+                    X = options.FrameRect[0], Y = options.FrameRect[1] - 11.0,
+                    Width = 150.0, Height = 8.0, IsText = true, Text = options.SourceNote,
+                };
+            }
+            if (!string.IsNullOrWhiteSpace(options.CrsNote))
+            {
+                elements["crs_note"] = new FakeElement
+                {
+                    X = options.FrameRect[0] + options.FrameRect[2] - 150.0,
+                    Y = options.FrameRect[1] - 11.0,
+                    Width = 150.0, Height = 8.0, IsText = true, Text = options.CrsNote,
+                };
+            }
+            SeedPlacement(elements, options.Placements, "legend", "legend", 68.0, 72.0);
+            SeedPlacement(elements, options.Placements, "scalebar", "scalebar", 72.0, 16.0);
+            SeedPlacement(elements, options.Placements, "north_arrow", "north_arrow", 12.0, 22.0);
+            SeedPlacement(elements, options.Placements, "locator", "locator_frame", 60.0, 50.0);
+            foreach (var name in new[] { "legend", "scalebar", "locator_frame" })
+            {
+                if (elements.TryGetValue(name, out var source))
+                {
+                    elements[name + "_background"] = CloneElement(source);
+                }
+            }
+            _layoutElements[options.LayoutName] = elements;
+        }
+
+        private void SeedMultipanelElements(MultipanelLayoutOptions options)
+        {
+            var elements = new Dictionary<string, FakeElement>(StringComparer.Ordinal);
+            foreach (var panel in options.Panels)
+            {
+                elements[panel.Name] = ElementFromRect(panel.Rect, 100.0, 80.0);
+            }
+            foreach (var legend in options.Legends)
+            {
+                var element = ElementFromRect(legend.Rect, 68.0, 72.0);
+                elements[legend.Name] = element;
+                elements[legend.Name + "_bg"] = CloneElement(element);
+            }
+            foreach (var scalebar in options.Scalebars)
+            {
+                var element = ElementFromRect(scalebar.Rect, 60.0, 16.0);
+                elements[scalebar.Name] = element;
+                elements[scalebar.Name + "_bg"] = CloneElement(element);
+            }
+            foreach (var arrow in options.NorthArrows)
+            {
+                elements[arrow.Name] = ElementFromRect(arrow.Rect, 12.0, 22.0);
+            }
+            elements["map_frame"] = options.Panels.Count > 0
+                ? CloneElement(elements[options.Panels[0].Name])
+                : new FakeElement();
+            if (!string.IsNullOrWhiteSpace(options.Title))
+            {
+                elements["title"] = new FakeElement
+                {
+                    X = 150.0, Y = 270.0, Width = 120.0, Height = 14.0,
+                    IsText = true, Text = options.Title,
+                };
+            }
+            _layoutElements[options.LayoutName] = elements;
+        }
+
+        private static void SeedPlacement(Dictionary<string, FakeElement> elements,
+                                          Dictionary<string, double[]> placements, string key,
+                                          string elementName, double width, double height)
+        {
+            if (placements.TryGetValue(key, out var rect) && rect.Length == 4)
+            {
+                elements[elementName] = ElementFromRect(rect, width, height);
+            }
         }
 
         private object Result(bool open, bool opened, bool created, bool switched = false)

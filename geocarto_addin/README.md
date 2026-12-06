@@ -5,7 +5,7 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 （`scripts/pro_http_bridge.py` 的 `ProHttpBridgeClient`）与 MCP Server。
 
 - 命名空间：`GeoCartoBridge`，独立自研架构，基于标准 Localhost HTTP + JSON 信封通信。
-- 协议：与 `pro_http_bridge.py` 的端点、统一 JSON 信封和错误码逐条对齐；v0.3.0 提供 **13 个端点**
+- 协议：与 `pro_http_bridge.py` 的端点、统一 JSON 信封和错误码逐条对齐；v0.4.0 提供 **14 个端点**
   与 7 类原生 CIM 图层符号化（含空间统计冷热点/LISA、GWR 分级面、分级水系、驻地点符号与多图框学术版面）。
 - 依赖：只有 .NET 内置库（`HttpListener`、`System.Text.Json`、`CryptographicOperations`）和本机 ArcGIS Pro
   自带的官方 SDK 程序集（编译期引用，`Private=false`，不随包分发）。
@@ -16,12 +16,12 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 | --- | --- |
 | `GeoCartoBridge.csproj` | 工程文件：注册表读取 Pro 安装目录、6+1 个官方 SDK 引用、框架版本检查 |
 | `Config.daml` | Add-In 元数据与 Ribbon 注册：`<modules><insertModule autoLoad="true">` → `<groups><group>` / `<controls><button>`（Esri DAML 区分大小写） |
-| `BridgeContract.cs` | 协议常量（12 个端点、错误码、环境变量名、Agent 请求头）、JSON 信封、请求体校验、`BridgeException` |
-| `IProOperationExecutor.cs` | HTTP 层与 Pro 操作层之间的接口（12 个方法） |
+| `BridgeContract.cs` | 协议常量（14 个端点、错误码、环境变量名、Agent 请求头）、JSON 信封、请求体校验、`BridgeException` |
+| `IProOperationExecutor.cs` | HTTP 层与 Pro 操作层之间的接口（14 个方法） |
 | `BridgeEnvironment.cs` | 环境变量（端口、Token）、会话文件路径、日志 |
 | `HttpBridgeServer.cs` | 纯 HTTP 层：`HttpListener`、常量时间鉴权、Agent 请求头解码、路由、信封、会话文件、请求遥测；不含任何 Pro 类型 |
-| `BridgeTelemetry.cs` | 线程安全环形队列（最近 200 条）、请求计数、执行中活动、Agent 身份、12 端点中文步骤名、错误码中文诊断、`bridge.log` 追加、`Updated` 事件、Token 脱敏 |
-| `ProOperations.cs` | `IProOperationExecutor` 的 Pro SDK 实现（12 个端点）；Pro 访问在 `QueuedTask.Run` 内，工程生命周期与窗格创建走 WPF UI 线程 |
+| `BridgeTelemetry.cs` | 线程安全环形队列（最近 200 条）、请求计数、执行中活动、Agent 身份、14 端点中文步骤名、错误码中文诊断、`bridge.log` 追加、`Updated` 事件、Token 脱敏 |
+| `ProOperations.cs` | `IProOperationExecutor` 的 Pro SDK 实现（14 个端点）；Pro 访问在 `QueuedTask.Run` 内，工程生命周期与窗格创建走 WPF UI 线程 |
 | `AcademicLayoutBuilder.cs` | `/layout/assemble_academic` 的原生学术要素装配（图廓、图框、标题、注记、图例、比例尺、指北针、区位图），并套用 `template_style`（比例尺单位/分格、图例条目、经纬网样式、注记与图廓参数） |
 | `BridgeConsoleWindow.cs` | 纯 C# WPF 非模态控制台：服务/Agent 双状态卡片、实时步骤进度、故障诊断横幅、中文日志表、置顶开关 |
 | `GeoCartoModule.cs` | Pro 启动时启服务、退出时停服务；异常只记日志，不影响 Pro |
@@ -46,6 +46,7 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 | POST | `/layout/assemble_academic` | 在指定布局上装配原生可拖改的学术要素，可带 `template_style` | `LAYOUT_NOT_FOUND` (404)、`MAP_NOT_FOUND` (404) |
 | POST | `/layout/save_template` | 用 `Layout.SaveAsFile` 把布局保存为 `.pagx`，返回真实字节数 | `LAYOUT_NOT_FOUND` (404)、`EXPORT_FAILED` (500) |
 | POST | `/layout/assemble_multipanel` | 装配多图框学术组合版面（三联研究区/双联引线/南海插图/多期网格，含外缘经纬网与多列图例）；`clear_existing` 默认装配前清空旧元素 | `LAYOUT_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
+| POST | `/layout/tweak_element` | 按元素名热修平移/尺寸/文本/显隐（可同步 `<name>_background`），无需整版重拼 | `LAYOUT_NOT_FOUND` (404)、`ELEMENT_NOT_FOUND` (404)、`INVALID_REQUEST` (400) |
 
 统一信封：`{"ok": bool, "api_version": "1.0", "data": ..., "error": {"code", "message"} | null, "elapsed_ms": number}`。
 通用错误码：`AUTH_FAILED` (401)、`INVALID_JSON` (400)、`INVALID_REQUEST` (400)、`NOT_FOUND` (404)、
@@ -87,6 +88,15 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 `{"layout","map","map_frame","elements_created","cleared_elements","warnings","assembled":true}`；单个装饰件失败
 （例如中文版 Pro 没有对应的 `ArcGIS 2D` Style 项）只写入 `warnings`，不影响主图框与其余要素。
 
+### `/layout/tweak_element` 请求体
+
+`layout_name`、`element_name` 必填（如 `title` / `legend` / `scalebar` / `north_arrow` / `locator_frame`）；
+以下微调字段至少传一个：`dx_mm`/`dy_mm`（相对平移）、`x_mm`/`y_mm`/`width_mm`/`height_mm`（绝对定位与尺寸）、
+`text`（只支持 TextElement）、`visible`（布尔显隐）。`include_background` 默认 `true`，若存在同名
+`<element_name>_background` 背景框，会同步平移与显隐。返回
+`{"layout","element","x_mm","y_mm","width_mm","height_mm","visible","text","tweaked":true}`；
+元素不存在返回 `404 ELEMENT_NOT_FOUND`（错误消息含可用元素名）。
+
 ## 实时状态与日志窗口
 
 Ribbon 的 **GeoCarto HTTP Bridge** 按钮打开（或置顶）非模态 WPF 控制台：
@@ -96,7 +106,7 @@ Ribbon 的 **GeoCarto HTTP Bridge** 按钮打开（或置顶）非模态 WPF 控
 - **中部实时进度**：有请求执行时显示"⏳ 正在执行：<中文步骤说明>"并播放进度动画；空闲时显示最近一步结果。
 - **故障诊断横幅**：最近一次请求失败或带 `warnings` 时变红/橙，写明出错步骤、具体原因与排查建议。
 - **中文步骤日志**：时间 / Agent / 步骤说明 / 状态 / 耗时(ms) / 诊断(详情)，新请求自动滚动；底部提供
-  刷新状态、打开日志目录、复制连接地址、清空列表、置顶窗口与关闭。
+  刷新状态、打开日志目录、复制连接地址、复制 MCP 配置、清空列表、置顶窗口与关闭。
 
 窗口订阅 `BridgeTelemetry.Updated` 实时刷新，不阻塞在 Pro 里继续操作地图；所有记录与 `bridge.log`
 均不含明文 Token。
@@ -172,7 +182,7 @@ dotnet <artifacts>\bin\SelfCheck\release\GeoCartoBridge.SelfCheck.dll 0
 ```
 
 自检宿主用内存执行器运行真实的 `HttpBridgeServer`，打印 `LISTENING <port>` 后等待标准输入关闭。
-`tests/test_addin_build.py` 会启动它，验证 12 个端点、Agent 遥测、`.pagx` 模板与错误码（Python 客户端部分覆盖其 11 个端点）。
+`tests/test_addin_build.py` 会启动它，验证 14 个端点、Agent 遥测、`.pagx` 模板与错误码（Python 客户端部分覆盖其 12 个 POST 端点）。
 
 ## 已知限制 / 待实机确认
 

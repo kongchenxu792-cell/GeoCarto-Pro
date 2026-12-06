@@ -996,6 +996,145 @@ namespace GeoCartoBridge
             });
         }
 
+        // ------------------------------------------------------------ layout/tweak_element ----
+        /// <summary>
+        /// Nudge one existing layout element without re-assembling the page: relative or absolute
+        /// millimetre placement/size, text content and visibility.  Runs on the MCT and optionally
+        /// mirrors relative moves and visibility onto an existing "&lt;name&gt;_background" box.
+        /// </summary>
+        public Task<object> TweakLayoutElementAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            var elementName = BridgeBody.RequiredText(body, "element_name");
+            var includeBackground = BridgeBody.Boolean(body, "include_background", true);
+            var dx = BridgeBody.OptionalNumber(body, "dx_mm");
+            var dy = BridgeBody.OptionalNumber(body, "dy_mm");
+            var absoluteX = BridgeBody.OptionalNumber(body, "x_mm");
+            var absoluteY = BridgeBody.OptionalNumber(body, "y_mm");
+            var absoluteWidth = BridgeBody.OptionalNumber(body, "width_mm");
+            var absoluteHeight = BridgeBody.OptionalNumber(body, "height_mm");
+            var text = BridgeBody.OptionalText(body, "text");
+            var visible = BridgeBody.OptionalBoolean(body, "visible");
+            if (dx == null && dy == null && absoluteX == null && absoluteY == null
+                && absoluteWidth == null && absoluteHeight == null && text == null && visible == null)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, text, visible is required");
+            }
+            if ((absoluteWidth.HasValue && absoluteWidth.Value <= 0.0)
+                || (absoluteHeight.HasValue && absoluteHeight.Value <= 0.0))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "width_mm and height_mm must be positive");
+            }
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var item = project.GetItems<LayoutProjectItem>().FirstOrDefault(i => i.Name == layoutName);
+                if (item == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + layoutName + "' does not exist");
+                }
+                var layout = item.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + layoutName + "' could not be opened");
+                }
+                var element = layout.FindElement(elementName);
+                if (element == null)
+                {
+                    var available = layout.Elements.Select(e => e.Name)
+                        .Where(name => !string.IsNullOrWhiteSpace(name)).Take(12).ToList();
+                    var suffix = available.Count == 0 ? string.Empty : " Available elements: " + string.Join(", ", available);
+                    throw new BridgeException(404, BridgeContract.Codes.ElementNotFound,
+                                              "Element '" + elementName + "' does not exist in layout '"
+                                              + layout.Name + "'." + suffix);
+                }
+
+                var textElement = element as TextElement;
+                if (text != null && textElement == null)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "'" + elementName + "' is not a text element; text can only be changed on title/source_note/crs_note elements");
+                }
+
+                var bounds = element.GetBounds(true);
+                var targetX = bounds.XMin;
+                var targetY = bounds.YMin;
+                var targetWidth = bounds.Width;
+                var targetHeight = bounds.Height;
+                if (dx.HasValue) targetX += dx.Value;
+                if (dy.HasValue) targetY += dy.Value;
+                if (absoluteX.HasValue) targetX = absoluteX.Value;
+                if (absoluteY.HasValue) targetY = absoluteY.Value;
+                if (absoluteWidth.HasValue) targetWidth = absoluteWidth.Value;
+                if (absoluteHeight.HasValue) targetHeight = absoluteHeight.Value;
+                if (Math.Abs(targetWidth - bounds.Width) > 1e-6) element.SetWidth(targetWidth);
+                if (Math.Abs(targetHeight - bounds.Height) > 1e-6) element.SetHeight(targetHeight);
+                var deltaX = targetX - bounds.XMin;
+                var deltaY = targetY - bounds.YMin;
+                if (Math.Abs(deltaX) > 1e-6) element.SetX(targetX);
+                if (Math.Abs(deltaY) > 1e-6) element.SetY(targetY);
+
+                string? currentText = null;
+                if (textElement != null)
+                {
+                    var properties = textElement.TextProperties;
+                    currentText = properties?.Text;
+                    if (text != null)
+                    {
+                        if (properties == null)
+                        {
+                            throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                                      "Text element '" + elementName + "' has no text properties");
+                        }
+                        properties.Text = text;
+                        textElement.SetTextProperties(properties);
+                        currentText = text;
+                    }
+                }
+
+                if (visible.HasValue)
+                {
+                    element.SetVisible(visible.Value);
+                }
+                if (includeBackground)
+                {
+                    var background = layout.FindElement(elementName + "_background")
+                                     ?? layout.FindElement(elementName + "_bg");
+                    if (background != null)
+                    {
+                        var backgroundBounds = background.GetBounds(true);
+                        if (Math.Abs(deltaX) > 1e-6 || Math.Abs(deltaY) > 1e-6)
+                        {
+                            background.SetX(backgroundBounds.XMin + deltaX);
+                            background.SetY(backgroundBounds.YMin + deltaY);
+                        }
+                        if (visible.HasValue)
+                        {
+                            background.SetVisible(visible.Value);
+                        }
+                    }
+                }
+
+                var finalBounds = element.GetBounds(true);
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["element"] = element.Name,
+                    ["x_mm"] = finalBounds.XMin,
+                    ["y_mm"] = finalBounds.YMin,
+                    ["width_mm"] = finalBounds.Width,
+                    ["height_mm"] = finalBounds.Height,
+                    ["visible"] = element.IsVisible,
+                    ["text"] = currentText,
+                    ["tweaked"] = true,
+                };
+            });
+        }
+
         // ------------------------------------------------------------------ style helpers ----
         private static void ApplyLayerStyle(Layer layer, string styleKind, string? field, List<double>? breaks,
                                             List<string>? labels, List<int[]>? colors,

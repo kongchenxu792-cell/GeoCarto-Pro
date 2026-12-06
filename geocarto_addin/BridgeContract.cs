@@ -35,7 +35,7 @@ namespace GeoCartoBridge
         {
             "/project/ensure", "/map/create", "/map/add_layer", "/layout/create", "/layout/export",
             "/project/save", "/arcpy/run", "/layer/style", "/layout/assemble_academic",
-            "/layout/save_template", "/layout/assemble_multipanel",
+            "/layout/save_template", "/layout/assemble_multipanel", "/layout/tweak_element",
         };
 
         /// <summary>The style kinds accepted by POST /layer/style.</summary>
@@ -67,6 +67,7 @@ namespace GeoCartoBridge
             public const string MapNotFound = "MAP_NOT_FOUND";
             public const string LayerNotFound = "LAYER_NOT_FOUND";
             public const string LayoutNotFound = "LAYOUT_NOT_FOUND";
+            public const string ElementNotFound = "ELEMENT_NOT_FOUND";
             public const string UnsupportedAction = "UNSUPPORTED_ACTION";
             public const string InvalidJson = "INVALID_JSON";
             public const string InvalidRequest = "INVALID_REQUEST";
@@ -165,6 +166,38 @@ namespace GeoCartoBridge
                 throw new BridgeException(400, BridgeContract.Codes.InvalidRequest, key + " must be a boolean");
             }
             return value.ValueKind == JsonValueKind.True;
+        }
+
+        /// <summary>An optional boolean: null when the key is absent or null, 400 for a wrong type.</summary>
+        public static bool? OptionalBoolean(JsonElement body, string key)
+        {
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty(key, out var value)
+                || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+            if (value.ValueKind != JsonValueKind.True && value.ValueKind != JsonValueKind.False)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest, key + " must be a boolean");
+            }
+            return value.ValueKind == JsonValueKind.True;
+        }
+
+        /// <summary>An optional finite number: null when absent or null, 400 for a wrong type/NaN/Infinity.</summary>
+        public static double? OptionalNumber(JsonElement body, string key)
+        {
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty(key, out var value)
+                || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number)
+                || double.IsNaN(number) || double.IsInfinity(number))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          key + " must be a finite number");
+            }
+            return number;
         }
 
         public static double Number(JsonElement body, string key, double fallback)

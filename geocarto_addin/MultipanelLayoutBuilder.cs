@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using ArcGIS.Core.CIM;
@@ -292,6 +293,8 @@ namespace GeoCartoBridge
     internal static class MultipanelLayoutBuilder
     {
         private static readonly int[] Ink = { 25, 25, 25 };
+        /// <summary>Minimum gap between a bottom legend's top edge and the frame's graticule labels.</summary>
+        private const double LegendFrameClearanceMm = 6.0;
 
         public static AcademicLayoutResult Assemble(Layout layout, Dictionary<string, Map> maps,
                                                     MultipanelLayoutOptions options)
@@ -438,11 +441,12 @@ namespace GeoCartoBridge
                     result.Warnings.Add(leg.Name + ": map frame '" + leg.MapFrameName + "' not found");
                     continue;
                 }
+                var legendRect = ClearOfFrameGraticule(mf, leg.Rect, result.Warnings, leg.Name);
                 if (leg.DrawCard)
                 {
                     Guarded(result, leg.Name + "_bg", () =>
                     {
-                        ElementFactory.Instance.CreateGraphicElement(layout, Rect(leg.Rect), WhiteBoxSymbol(), leg.Name + "_bg");
+                        ElementFactory.Instance.CreateGraphicElement(layout, Rect(legendRect), WhiteBoxSymbol(), leg.Name + "_bg");
                         result.Created.Add(leg.Name + "_bg");
                     });
                 }
@@ -456,8 +460,8 @@ namespace GeoCartoBridge
                     }
                     var inner = new[]
                     {
-                        leg.Rect[0] + 3.5, leg.Rect[1] + 3.0,
-                        Math.Max(6.0, leg.Rect[2] - 7.0), Math.Max(6.0, leg.Rect[3] - 6.0),
+                        legendRect[0] + 3.5, legendRect[1] + 3.0,
+                        Math.Max(6.0, legendRect[2] - 7.0), Math.Max(6.0, legendRect[3] - 6.0),
                     };
                     var surround = ElementFactory.Instance.CreateMapSurroundElement(
                         layout, Rect(inner), new LegendInfo { MapFrameName = mf.Name, LegendStyleItem = styleItem }, leg.Name);
@@ -749,6 +753,48 @@ namespace GeoCartoBridge
             {
                 result.Warnings.Add(step + ": " + ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Push a bottom legend slightly down when its top edge would sit on the frame's longitude
+        /// labels, keeping a 6 mm clearance without pushing the legend through the page bottom.
+        /// </summary>
+        private static double[] ClearOfFrameGraticule(MapFrame frame, double[] rect,
+                                                      List<string> warnings, string name)
+        {
+            if (rect == null || rect.Length != 4)
+            {
+                return rect ?? Array.Empty<double>();
+            }
+            var bounds = frame.GetBounds(true);
+            var left = rect[0];
+            var right = rect[0] + rect[2];
+            if (right <= bounds.XMin || left >= bounds.XMax)
+            {
+                return rect;                                  // legend beside the frame, not underneath
+            }
+            var top = rect[1] + rect[3];
+            if (rect[1] > bounds.YMin)
+            {
+                return rect;                                  // inset/overlay legend inside the frame
+            }
+            var requiredTop = bounds.YMin - LegendFrameClearanceMm;
+            if (top <= requiredTop)
+            {
+                return rect;
+            }
+            var newY = rect[1] + (requiredTop - top);
+            if (newY < 0.0)
+            {
+                newY = 0.0;                                   // never push the legend through the page bottom
+            }
+            var actualGap = bounds.YMin - (newY + rect[3]);
+            if (actualGap + 1e-6 < LegendFrameClearanceMm)
+            {
+                warnings.Add(name + ": page bottom reached; graticule clearance is only "
+                             + actualGap.ToString("0.0", CultureInfo.InvariantCulture) + " mm");
+            }
+            return new[] { rect[0], newY, rect[2], rect[3] };
         }
 
         private static Envelope Rect(double[] r) => EnvelopeBuilderEx.CreateEnvelope(r[0], r[1], r[0] + r[2], r[1] + r[3]);
