@@ -49,6 +49,7 @@ POST_PATHS = ['/arcpy/run', '/layer/style', '/layout/add_picture', '/layout/asse
               '/project/ensure', '/project/save']
 MARKER_STYLES = ('circle', 'double_circle', 'square', 'triangle', 'diamond', 'star',
                  'cross', 'plus', 'city_seat')
+BASEMAP_KINDS = ('none', 'world_hillshade_light', 'light_gray', 'world_topo')
 LEGACY_ENDPOINTS = ('health', 'status', 'ensure_project', 'create_map', 'add_layer', 'create_layout',
                     'export_layout', 'save_project', 'run_arcpy')
 SDK_REFERENCES = {
@@ -394,7 +395,8 @@ class AddinSourceContractTests(unittest.TestCase):
                     'include_background', 'min_value', 'max_value', 'label_low', 'label_high',
                     'hatch_rgb', 'hatch_angle_deg', 'hatch_separation_pt', 'hatch_width_pt',
                     'label_color_rgb', 'marker_style', 'image_path', 'output_path', 'dpi',
-                    'action', 'params'):
+                    'basemap', 'legend_heading', 'legend_exclude_layers', 'legend_columns',
+                    'locator_extent', 'locator_background_rgb', 'action', 'params'):
             self.assertIn('"%s"' % key, operations, key)
 
     def test_security_rules_are_implemented(self):
@@ -648,6 +650,101 @@ class AddinSourceContractTests(unittest.TestCase):
                                               [0, 0, 10, 10])
                 self.assertEqual((caught.exception.code, caught.exception.http_status),
                                  ('INVALID_REQUEST', 400))
+
+    def test_basemap_smart_default_contract(self):
+        contract = read('BridgeContract.cs')
+        block = contract[contract.index('BasemapKinds ='):contract.index('NorthArrowStyles =')]
+        for kind in BASEMAP_KINDS:
+            self.assertIn('"%s"' % kind, block, kind)
+        block = csharp_method_source('CreateMapAsync')
+        self.assertIn('BridgeContract.BasemapKinds', block)
+        operations = read('ProOperations.cs')
+        for token in ('LayerFactory.Instance.CreateLayer(', 'new Uri(BasemapUrl(basemap))',
+                      'layer.SetTransparency(50.0)',
+                      'warnings.Add("basemap \'" + basemap + "\' could not be loaded: "',
+                      '["basemap"] = basemap', '["basemap_layer"] = basemapLayer',
+                      '["warnings"] = warnings'):
+            self.assertIn(token, block, token)
+        for url in ('Elevation/World_Hillshade/MapServer',
+                    'Canvas/World_Light_Gray_Base/MapServer', 'World_Topo_Map/MapServer'):
+            self.assertIn(url, operations, url)
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn('BASEMAP_KINDS = ', python)
+        self.assertIn('def create_map(self, name, clear_default_basemaps=True, basemap=None', python)
+        self.assertIn("basemap = body.get('basemap', 'none')", python)
+
+    def test_legend_heading_and_automatic_exclusion_contract(self):
+        operations = csharp_method_source('StyleLayerAsync')
+        self.assertIn('legend_heading', operations)
+        self.assertIn('Heading = legendHeading ?? layer.Name', read('ProOperations.cs'))
+        academic = read('AcademicLayoutBuilder.cs')
+        multipanel = read('MultipanelLayoutBuilder.cs')
+        for token in ('legend_exclude_layers', 'definition.ExcludedLayers = excluded.ToArray()',
+                      'IsBasemapLegendItem(item?.Name)', '"light gray"', '"world hillshade"'):
+            self.assertIn(token, academic, token)
+        self.assertIn('options.LegendExcludeLayers.AddRange(excludes)', multipanel)
+        self.assertIn('def.ExcludedLayers = excluded.ToArray()', multipanel)
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn("('legend_heading', legend_heading)", python)
+        self.assertIn("'legend_exclude_layers': legend_exclude_layers", python)
+
+    def test_legend_columns_and_graticule_clearance_contract(self):
+        academic = read('AcademicLayoutBuilder.cs')
+        for token in ('legend_columns', 'LegendColumns', 'legendRect[2] / legendRect[3] >= 1.8',
+                      'LegendFittingStrategy.AdjustColumns',
+                      'LegendFittingStrategy.AdjustColumnsAndSize',
+                      'FitLegendBackground(layout, surround, result)',
+                      'background.SetWidth(bounds.Width + 4.0)',
+                      'private static double[] SafeOuterPlacement',
+                      'const double clearance = 15.0'):
+            self.assertIn(token, academic, token)
+        # a tight outside placement is pushed out; an inset one is left alone
+        from pathlib import Path as _Path
+        text = academic
+        self.assertIn('result[0] = frameRight + clearance', text)
+        self.assertIn('result[1] = frameTop + clearance', text)
+
+    def test_locator_extent_and_ocean_background_contract(self):
+        academic = read('AcademicLayoutBuilder.cs')
+        for token in ('locator_extent', 'locator_background_rgb', 'new[] { 222, 236, 247 }',
+                      'AddColoredBox(', 'options.LocatorExtent != null',
+                      'FullExtentWithPadding(locatorMap, 0.03)'):
+            self.assertIn(token, academic, token)
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn("'locator_extent': locator_extent", python)
+        self.assertIn("'locator_background_rgb': locator_background_rgb", python)
+
+    def test_python_client_smart_defaults_roundtrip(self):
+        with pb.MockProBridgeServer(maps=[], layouts=['Layout'], aprx_path='mock.aprx',
+                                    write_output=False) as mock:
+            client = pb.ProHttpBridgeClient(port=mock.port)
+            made = client.create_map('BasemapDemo', basemap='world_hillshade_light')
+            self.assertEqual((made['basemap'], made['basemap_layer'], made['warnings']),
+                             ('world_hillshade_light', 'World Hillshade', []))
+            self.assertEqual(mock.maps['BasemapDemo'][0]['name'], 'World Hillshade')
+            with self.assertRaises(ValueError):
+                client.create_map('Bad', basemap='openstreetmap')
+            client.add_layer('BasemapDemo', 'C:/data/DEM.tif', 'DEM')
+            styled = client.style_layer('BasemapDemo', 'DEM', 'raster_stretch',
+                                        colors=[[0, 0, 0], [255, 255, 255]],
+                                        legend_heading='高程 (m)')
+            self.assertEqual(styled['styled'], True)
+            self.assertEqual(mock.layer_styles[('BasemapDemo', 'DEM')]['legend_heading'], '高程 (m)')
+            assembled = client.assemble_academic_layout(
+                'Layout', 'BasemapDemo', 'Title', locator_map_name='BasemapDemo',
+                legend_exclude_layers=['A端点注记', 'World Hillshade'], legend_columns=2,
+                locator_extent=[73, 17, 136, 54], locator_background_rgb=[222, 236, 247])
+            self.assertEqual(assembled['assembled'], True)
+            request = mock.academic_layouts['Layout']['request']
+            self.assertEqual(request['legend_columns'], 2)
+            self.assertEqual(request['legend_exclude_layers'], ['A端点注记', 'World Hillshade'])
+            self.assertEqual(request['locator_extent'], [73, 17, 136, 54])
+            self.assertEqual(request['locator_background_rgb'], [222, 236, 247])
+            with self.assertRaises(ValueError):
+                client.assemble_academic_layout('Layout', 'BasemapDemo', 'Title', legend_columns=0)
+            with self.assertRaises(ValueError):
+                client.assemble_academic_layout('Layout', 'BasemapDemo', 'Title',
+                                                locator_extent=[10, 20])
 
     def test_assemble_academic_endpoint_contract(self):
         contract = read('BridgeContract.cs')
@@ -1226,7 +1323,19 @@ class AddinBuildTests(unittest.TestCase):
                              {'project_open': True, 'project_path': 'selfcheck_untitled.aprx',
                               'opened': True, 'created': True, 'switched': False})
             self.assertEqual(client.create_map('Demo'),
-                             {'map': 'Demo', 'created': True, 'clear_default_basemaps': True, 'maps': ['Demo']})
+                             {'map': 'Demo', 'created': True, 'clear_default_basemaps': True,
+                              'basemap': 'none', 'basemap_layer': None, 'warnings': [],
+                              'maps': ['Demo']})
+            # T25: an optional academic basemap is echoed without breaking the map envelope
+            status, envelope = raw_request(host.port, 'POST', '/map/create',
+                                           {'name': 'BasemapDemo', 'basemap': 'world_hillshade_light'})
+            assert_envelope(self, envelope, True)
+            self.assertEqual((envelope['data']['basemap'], envelope['data']['basemap_layer'],
+                              envelope['data']['warnings']),
+                             ('world_hillshade_light', 'World Hillshade', []))
+            status, envelope = raw_request(host.port, 'POST', '/map/create',
+                                           {'name': 'BadBasemap', 'basemap': 'openstreetmap'})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
             with self.assertRaises(pb.BridgeCommandError) as caught:
                 client.add_layer('Missing', 'C:/data/a.shp')
             self.assertEqual((caught.exception.code, caught.exception.http_status), ('MAP_NOT_FOUND', 404))
@@ -1273,6 +1382,12 @@ class AddinBuildTests(unittest.TestCase):
             self.assertEqual(envelope['data'], {'map': 'Demo', 'layer': 'X', 'style_kind': 'raster_classify',
                                                 'classes': 3, 'styled': True})
             status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           dict(style_request, style_kind='raster_stretch',
+                                                colors=[[0, 0, 0], [255, 255, 255]],
+                                                legend_heading='高程 (m)'))
+            self.assertEqual((status, envelope['data']['style_kind'], envelope['data']['classes']),
+                             (200, 'raster_stretch', 1))
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
                                            dict(style_request, map_name='Missing'))
             self.assertEqual((status, envelope['error']['code']), (404, 'MAP_NOT_FOUND'))
             status, envelope = raw_request(host.port, 'POST', '/layer/style',
@@ -1308,7 +1423,10 @@ class AddinBuildTests(unittest.TestCase):
                                        'scalebar': {'rect': [31.8, 28.8, 72.0, 16.0]},
                                        'north_arrow': {'rect': [31.8, 237.2, 12.0, 22.0]}},
                         'locator_map_name': 'Locator', 'double_neatline': True, 'graticule': True,
-                        'open_view': True}
+                        'open_view': True,
+                        'legend_exclude_layers': ['辅助层'], 'legend_columns': 2,
+                        'locator_extent': [73, 17, 136, 54],
+                        'locator_background_rgb': [222, 236, 247]}
             status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic', assemble)
             assert_envelope(self, envelope, True)
             data = envelope['data']
@@ -1340,6 +1458,11 @@ class AddinBuildTests(unittest.TestCase):
             status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic',
                                            dict(assemble, frame_rect=[0, 0, 0, 10]))
             self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
+            for bad in ({'legend_columns': 0}, {'legend_exclude_layers': [7]},
+                        {'locator_extent': [10, 20]}, {'locator_background_rgb': [300, 0, 0]}):
+                status, envelope = raw_request(host.port, 'POST', '/layout/assemble_academic',
+                                               dict(assemble, **bad))
+                self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
 
             # ---- endpoint 12: /layout/tweak_element -------------------------------------------
             status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',

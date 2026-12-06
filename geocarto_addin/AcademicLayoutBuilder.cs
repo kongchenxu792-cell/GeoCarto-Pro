@@ -52,6 +52,14 @@ namespace GeoCartoBridge
         public bool LegendShowHeading { get; private set; }
         public double LegendTitlePt { get; private set; } = 11.0;
         public double LegendItemPt { get; private set; } = 9.0;
+        /// <summary>Explicit legend column count; null keeps the native single-column layout.</summary>
+        public int? LegendColumns { get; private set; }
+        /// <summary>Layer names explicitly removed from the legend (basemaps are always filtered).</summary>
+        public List<string> LegendExcludeLayers { get; } = new();
+        /// <summary>Optional locator camera extent [xmin, ymin, xmax, ymax].</summary>
+        public double[]? LocatorExtent { get; private set; }
+        /// <summary>Optional locator card fill; defaults to a pale academic ocean blue.</summary>
+        public int[]? LocatorBackgroundRgb { get; private set; }
         public string GraticuleStyle { get; private set; } = "grid";
         public double NoteOffsetMm { get; private set; } = 11.0;
         public double TitlePt { get; private set; } = 22.0;
@@ -98,6 +106,36 @@ namespace GeoCartoBridge
             }
             options.LocatorMapName = options.LocatorMapName?.Trim();
             options.SouthSeaMapName = string.IsNullOrWhiteSpace(options.SouthSeaMapName) ? null : options.SouthSeaMapName!.Trim();
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("locator_background_rgb", out var locatorBg)
+                && locatorBg.ValueKind != JsonValueKind.Null)
+            {
+                options.LocatorBackgroundRgb = BridgeBody.Rgb(body, "locator_background_rgb", new[] { 222, 236, 247 });
+            }
+            else if (options.LocatorMapName != null)
+            {
+                options.LocatorBackgroundRgb = new[] { 222, 236, 247 };
+            }
+            var locatorExtent = BridgeBody.NumberArray(body, "locator_extent", false);
+            if (locatorExtent.Count > 0)
+            {
+                if (locatorExtent.Count != 4 || !(locatorExtent[2] > locatorExtent[0])
+                    || !(locatorExtent[3] > locatorExtent[1]))
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "locator_extent must be [xmin, ymin, xmax, ymax] with xmax > xmin and ymax > ymin");
+                }
+                options.LocatorExtent = locatorExtent.ToArray();
+            }
+            var excludes = BridgeBody.OptionalTextArray(body, "legend_exclude_layers");
+            if (excludes != null)
+            {
+                options.LegendExcludeLayers.AddRange(excludes);
+            }
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("legend_columns", out var columnsProp)
+                && columnsProp.ValueKind != JsonValueKind.Null)
+            {
+                options.LegendColumns = BridgeBody.Integer(body, "legend_columns", 0, 1);
+            }
             var seaRect = BridgeBody.Rect(body, "south_sea_rect", Array.Empty<double>());
             if (seaRect.Length == 4)
             {
@@ -132,10 +170,45 @@ namespace GeoCartoBridge
                         throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
                                                   "placements." + placement.Name + ".rect must be [x, y, width, height]");
                     }
+                    options.Placements[placement.Name] = SafeOuterPlacement(
+                        options.Placements[placement.Name], options.FrameRect, options.Graticule);
                 }
             }
             ApplyTemplateStyle(options, BridgeBody.OptionalObject(body, "template_style"));
             return options;
+        }
+
+        /// <summary>
+        /// Keep an outside legend/locator at least 15 mm away from the frame so it never sits on the
+        /// graticule degree labels.  Inset placements are left untouched.
+        /// </summary>
+        private static double[] SafeOuterPlacement(double[] rect, double[] frame, bool graticule)
+        {
+            if (!graticule)
+            {
+                return rect;
+            }
+            const double clearance = 15.0;
+            var result = new[] { rect[0], rect[1], rect[2], rect[3] };
+            var frameRight = frame[0] + frame[2];
+            var frameTop = frame[1] + frame[3];
+            if (result[0] >= frameRight && result[0] - frameRight < clearance)
+            {
+                result[0] = frameRight + clearance;
+            }
+            else if (result[0] + result[2] <= frame[0] && frame[0] - (result[0] + result[2]) < clearance)
+            {
+                result[0] = frame[0] - clearance - result[2];
+            }
+            if (result[1] >= frameTop && result[1] - frameTop < clearance)
+            {
+                result[1] = frameTop + clearance;
+            }
+            else if (result[1] + result[3] <= frame[1] && frame[1] - (result[1] + result[3]) < clearance)
+            {
+                result[1] = frame[1] - clearance - result[3];
+            }
+            return result;
         }
 
         /// <summary>
@@ -323,7 +396,8 @@ namespace GeoCartoBridge
                         {
                             throw new InvalidOperationException("the legend element could not be created");
                         }
-                        ApplyLegendDefinition(surround, options, result);
+                        ApplyLegendDefinition(surround, options, result, legendRect);
+                        FitLegendBackground(layout, surround, result);
                         result.Created.Add("legend");
                     });
                 }
@@ -389,7 +463,9 @@ namespace GeoCartoBridge
             var locatorRect = Placement(options, "locator");
             if (locatorRect != null && locatorMap != null)
             {
-                Guarded(result, "locator_background", () => AddWhiteBox(layout, locatorRect!, "locator_background", result));
+                Guarded(result, "locator_background", () => AddColoredBox(
+                    layout, locatorRect!, options.LocatorBackgroundRgb ?? new[] { 255, 255, 255 },
+                    "locator_background", result));
                 Guarded(result, "locator_frame", () =>
                 {
                     var innerLoc = InsetRect(locatorRect!, 2.0, 2.0, 2.0, 9.5);
@@ -416,7 +492,9 @@ namespace GeoCartoBridge
                             }
                             locator.SetDefinition(locCim);
                         }
-                        var locExtent = FullExtentWithPadding(locatorMap, 0.14);
+                        var locExtent = options.LocatorExtent != null
+                            ? Rect(options.LocatorExtent)
+                            : FullExtentWithPadding(locatorMap, 0.03);
                         if (locExtent != null)
                         {
                             locator.SetCamera(locExtent);
@@ -566,6 +644,14 @@ namespace GeoCartoBridge
             result.Created.Add(name);
         }
 
+        private static void AddColoredBox(Layout layout, double[] rect, int[] rgb, string name,
+                                          AcademicLayoutResult result)
+        {
+            var fill = new CIMRGBColor { Values = new[] { (double)rgb[0], rgb[1], rgb[2], 100.0 } };
+            AddRectangle(layout, rect, Outline(fill, new[] { 60, 60, 60 }, 0.65), name);
+            result.Created.Add(name);
+        }
+
         private static CIMTextSymbol TextSymbol(double size, bool bold, string fontFamily,
                                                 HorizontalAlignment alignment)
         {
@@ -647,7 +733,7 @@ namespace GeoCartoBridge
         /// native <see cref="CIMLegend"/>: title size, item size, layer-name and heading visibility.
         /// </summary>
         private static void ApplyLegendDefinition(MapSurround surround, AcademicLayoutOptions options,
-                                                  AcademicLayoutResult result)
+                                                  AcademicLayoutResult result, double[]? legendRect = null)
         {
             try
             {
@@ -661,6 +747,24 @@ namespace GeoCartoBridge
                 definition.AutoAdd = false;
                 definition.AutoFonts = false;
                 definition.FittingStrategy = LegendFittingStrategy.AdjustFrame;
+                var excluded = new HashSet<string>(options.LegendExcludeLayers, StringComparer.OrdinalIgnoreCase);
+                definition.ExcludedLayers = excluded.ToArray();
+                var wide = legendRect != null && legendRect[3] > 0.0
+                           && legendRect[2] / legendRect[3] >= 1.8;
+                if (options.LegendColumns.HasValue)
+                {
+                    definition.Columns = options.LegendColumns.Value;
+                    definition.FittingStrategy = LegendFittingStrategy.AdjustColumns;
+                    definition.BalanceColumns = true;
+                    definition.MakeColumnsSameWidth = true;
+                }
+                else if (wide)
+                {
+                    definition.Columns = 2;
+                    definition.FittingStrategy = LegendFittingStrategy.AdjustColumnsAndSize;
+                    definition.BalanceColumns = true;
+                    definition.MakeColumnsSameWidth = true;
+                }
                 definition.TitleSymbol = TextSymbol(Math.Max(options.LegendTitlePt, 11.5), bold: true, options.TitleFont,
                                                     HorizontalAlignment.Center).MakeSymbolReference();
                 var itemSymbol = TextSymbol(options.LegendItemPt, bold: false, options.TitleFont,
@@ -670,7 +774,8 @@ namespace GeoCartoBridge
                 {
                     // Hide relief/hillshade basemaps from the thematic legend automatically.
                     var filtered = definition.Items
-                        .Where(item => !IsBasemapLegendItem(item?.Name))
+                        .Where(item => !IsBasemapLegendItem(item?.Name)
+                                       && (item?.Name == null || !excluded.Contains(item.Name)))
                         .ToArray();
                     foreach (var item in filtered)
                     {
@@ -714,11 +819,40 @@ namespace GeoCartoBridge
                    || name.IndexOf("ocean", StringComparison.OrdinalIgnoreCase) >= 0
                    || name.IndexOf("topographic", StringComparison.OrdinalIgnoreCase) >= 0
                    || name.IndexOf("basemap", StringComparison.OrdinalIgnoreCase) >= 0
+                   || name.IndexOf("world hillshade", StringComparison.OrdinalIgnoreCase) >= 0
+                   || name.IndexOf("light gray", StringComparison.OrdinalIgnoreCase) >= 0
+                   || name.IndexOf("light grey", StringComparison.OrdinalIgnoreCase) >= 0
                    || name.IndexOf("山体阴影", StringComparison.Ordinal) >= 0
                    || name.IndexOf("山影", StringComparison.Ordinal) >= 0
                    || name.IndexOf("海洋", StringComparison.Ordinal) >= 0
                    || name.IndexOf("地形底图", StringComparison.Ordinal) >= 0
                    || name.IndexOf("底图", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>Shrink/move the white legend card so it hugs the fitted legend instead of leaving a hole.</summary>
+        private static void FitLegendBackground(Layout layout, MapSurround surround, AcademicLayoutResult result)
+        {
+            try
+            {
+                var background = layout.FindElement("legend_background");
+                if (background == null)
+                {
+                    return;
+                }
+                var bounds = surround.GetBounds(true);
+                if (bounds == null || bounds.Width <= 0.0 || bounds.Height <= 0.0)
+                {
+                    return;
+                }
+                background.SetX(bounds.XMin - 2.0);
+                background.SetY(bounds.YMin - 2.0);
+                background.SetWidth(bounds.Width + 4.0);
+                background.SetHeight(bounds.Height + 4.0);
+            }
+            catch (Exception ex)
+            {
+                result.Warnings.Add("legend_background fit: " + ex.Message);
+            }
         }
 
         private static void ApplyLegendItem(CIMLegendItem? item, AcademicLayoutOptions options,

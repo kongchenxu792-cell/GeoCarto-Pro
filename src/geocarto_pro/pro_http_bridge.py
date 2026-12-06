@@ -29,7 +29,8 @@ from pathlib import Path
 
 __all__ = [
     'BRIDGE_API_VERSION', 'DEFAULT_HOST', 'DEFAULT_PORT', 'DEFAULT_AGENT_NAME',
-    'AGENT_ACTIVE_SECONDS', 'STYLE_KINDS', 'MARKER_STYLES', 'RESAMPLINGS', 'TEMPLATE_STYLE_DEFAULTS',
+    'AGENT_ACTIVE_SECONDS', 'STYLE_KINDS', 'MARKER_STYLES', 'BASEMAP_KINDS', 'RESAMPLINGS',
+    'TEMPLATE_STYLE_DEFAULTS',
     'TEMPLATE_STYLE_KEYS',
     'ProBridgeError', 'BridgeNotRunningError', 'NoOpenProjectError', 'BridgeTimeoutError',
     'BridgeCommandError', 'BridgeAuthError',
@@ -51,6 +52,7 @@ STYLE_KINDS = (
 MARKER_STYLES = ('circle', 'double_circle', 'square', 'triangle', 'diamond', 'star',
                  'cross', 'plus', 'city_seat')
 LAYER_POSITIONS = ('top', 'bottom')
+BASEMAP_KINDS = ('none', 'world_hillshade_light', 'light_gray', 'world_topo')
 NORTH_ARROW_STYLES = ('default', 'compass', 'compass_rose')
 RESAMPLINGS = ('bilinear', 'nearest', 'cubic')
 DEFAULT_FRAME_RECT = [25.8, 22.8, 368.4, 242.4]
@@ -247,6 +249,11 @@ def _style_payload(body):
         'outline_rgb': [int(channel) for channel in outline_rgb],
         'outline_width_pt': float(outline_width),
     }
+    legend_heading = body.get('legend_heading')
+    if legend_heading is not None:
+        if not isinstance(legend_heading, str) or not legend_heading.strip():
+            raise ValueError('legend_heading must be a non-empty string or null')
+        payload['legend_heading'] = legend_heading.strip()
     if style_kind == 'raster_classify':
         breaks = _number_list(body.get('breaks'), 'breaks')
         if any(right <= left for left, right in zip(breaks, breaks[1:])):
@@ -502,6 +509,31 @@ def _academic_payload(body):
     if locator_map_name is not None and (not isinstance(locator_map_name, str)
                                          or not locator_map_name.strip()):
         raise ValueError('locator_map_name must be a non-empty string or null')
+    locator_extent = body.get('locator_extent')
+    if locator_extent is not None:
+        locator_extent = _number_list(locator_extent, 'locator_extent', minimum_length=4)
+        if len(locator_extent) != 4 or locator_extent[2] <= locator_extent[0]                 or locator_extent[3] <= locator_extent[1]:
+            raise ValueError('locator_extent must be [xmin, ymin, xmax, ymax] with xmax > xmin and ymax > ymin')
+    locator_background_rgb = body.get('locator_background_rgb')
+    if locator_background_rgb is None and locator_map_name:
+        locator_background_rgb = [222, 236, 247]
+    if locator_background_rgb is not None:
+        if not _valid_rgb(locator_background_rgb):
+            raise ValueError('locator_background_rgb must be three integers in 0..255 or null')
+        locator_background_rgb = [int(channel) for channel in locator_background_rgb]
+    legend_exclude_layers = body.get('legend_exclude_layers')
+    if legend_exclude_layers is not None:
+        if not isinstance(legend_exclude_layers, (list, tuple)):
+            raise ValueError('legend_exclude_layers must be an array of layer names or null')
+        legend_exclude_layers = []
+        for value in body['legend_exclude_layers']:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError('legend_exclude_layers must contain only non-empty strings')
+            legend_exclude_layers.append(value.strip())
+    legend_columns = body.get('legend_columns')
+    if legend_columns is not None:
+        if isinstance(legend_columns, bool) or not isinstance(legend_columns, int) or legend_columns < 1:
+            raise ValueError('legend_columns must be an integer >= 1 or null')
     for key in ('double_neatline', 'graticule', 'open_view'):
         if not isinstance(body.get(key, True), bool):
             raise ValueError('%s must be a boolean' % key)
@@ -520,6 +552,10 @@ def _academic_payload(body):
         'data_extent': data_extent,
         'placements': placements,
         'locator_map_name': locator_map_name.strip() if locator_map_name else None,
+        'locator_extent': locator_extent,
+        'locator_background_rgb': locator_background_rgb,
+        'legend_exclude_layers': legend_exclude_layers,
+        'legend_columns': legend_columns,
         'double_neatline': body.get('double_neatline', True),
         'graticule': body.get('graticule', True),
         'open_view': body.get('open_view', True),
@@ -832,16 +868,26 @@ class ProHttpBridgeClient:
             body['switch_project'] = True
         return self._request('POST', '/project/ensure', body, step_desc=step_desc)
 
-    def create_map(self, name, clear_default_basemaps=True, step_desc=None):
-        """``POST /map/create``: create a map in the active project."""
+    def create_map(self, name, clear_default_basemaps=True, basemap=None, step_desc=None):
+        """``POST /map/create``: create a map in the active project.
+
+        ``basemap`` optionally preloads an academic Esri basemap
+        (``world_hillshade_light`` / ``light_gray`` / ``world_topo``); the default keeps the
+        historical no-basemap behaviour.
+        """
         if not isinstance(name, str) or not name.strip():
             raise ValueError('name must be a non-empty string')
         if not isinstance(clear_default_basemaps, bool):
             raise ValueError('clear_default_basemaps must be a boolean')
-        return self._request('POST', '/map/create', {
+        body = {
             'name': name.strip(),
             'clear_default_basemaps': clear_default_basemaps,
-        }, step_desc=step_desc)
+        }
+        if basemap is not None:
+            if not isinstance(basemap, str) or basemap.strip().lower() not in BASEMAP_KINDS:
+                raise ValueError('basemap must be one of %s or null' % ', '.join(BASEMAP_KINDS))
+            body['basemap'] = basemap.strip().lower()
+        return self._request('POST', '/map/create', body, step_desc=step_desc)
 
     def add_layer(self, map_name, data_path, layer_name=None, visible=True,
                   transparency=None, blend_mode=None, position=None, step_desc=None):
@@ -928,7 +974,8 @@ class ProHttpBridgeClient:
                     field=None, marker_style=None, size_pt=None, dash_pattern=None,
                     line_widths=None, step_desc=None, min_value=None, max_value=None,
                     label_low=None, label_high=None, hatch_rgb=None, hatch_angle_deg=None,
-                    hatch_separation_pt=None, hatch_width_pt=None, label_color_rgb=None):
+                    hatch_separation_pt=None, hatch_width_pt=None, label_color_rgb=None,
+                    legend_heading=None):
         """``POST /layer/style``: apply an academic raster/vector style to a live layer."""
         raw = {
             'map_name': map_name,
@@ -964,7 +1011,8 @@ class ProHttpBridgeClient:
                            ('hatch_rgb', hatch_rgb), ('hatch_angle_deg', hatch_angle_deg),
                            ('hatch_separation_pt', hatch_separation_pt),
                            ('hatch_width_pt', hatch_width_pt),
-                           ('label_color_rgb', label_color_rgb)):
+                           ('label_color_rgb', label_color_rgb),
+                           ('legend_heading', legend_heading)):
             if value is not None:
                 raw[key] = value
         payload = _style_payload(raw)
@@ -976,7 +1024,8 @@ class ProHttpBridgeClient:
                                  locator_map_name=None, double_neatline=True, graticule=True,
                                  open_view=True, template_style=None, north_arrow_style=None,
                                  south_sea_map_name=None, south_sea_rect=None, connector_lines=None,
-                                 clear_existing=True, step_desc=None):
+                                 clear_existing=True, step_desc=None, legend_exclude_layers=None,
+                                 legend_columns=None, locator_extent=None, locator_background_rgb=None):
         """``POST /layout/assemble_academic``: build a native academic layout in the live Pro UI.
 
         ``clear_existing`` (default true) tells the Add-In to remove layout elements
@@ -998,6 +1047,10 @@ class ProHttpBridgeClient:
             'data_extent': data_extent,
             'placements': placements,
             'locator_map_name': locator_map_name,
+            'locator_extent': locator_extent,
+            'locator_background_rgb': locator_background_rgb,
+            'legend_exclude_layers': legend_exclude_layers,
+            'legend_columns': legend_columns,
             'double_neatline': double_neatline,
             'graticule': graticule,
             'open_view': open_view,
@@ -1021,7 +1074,8 @@ class ProHttpBridgeClient:
                                    legends=None, scalebars=None, north_arrows=None,
                                    connector_lines=None, double_neatline=False,
                                    outer_neatline_rect=None, open_view=True, heading_pt=13.0,
-                                   template_style=None, clear_existing=True, step_desc=None):
+                                   template_style=None, clear_existing=True, step_desc=None,
+                                   legend_exclude_layers=None, legend_columns=None):
         """``POST /layout/assemble_multipanel``: assemble triple/pair/inset/small-multiples layout.
 
         ``clear_existing`` (default true) removes prior panel/layout elements before
@@ -1052,6 +1106,8 @@ class ProHttpBridgeClient:
             'heading_pt': float(heading_pt),
             'template_style': _template_style_payload(template_style),
             'clear_existing': clear_existing,
+            'legend_exclude_layers': legend_exclude_layers,
+            'legend_columns': legend_columns,
         }
         return self._request('POST', '/layout/assemble_multipanel', body, step_desc=step_desc)
 
@@ -1777,10 +1833,23 @@ class MockProBridgeServer:
     def _create_map(self, body):
         name = self._required_text(body, 'name')
         clear = self._boolean(body, 'clear_default_basemaps', True)
+        basemap = body.get('basemap', 'none')
+        if basemap is None:
+            basemap = 'none'
+        if not isinstance(basemap, str) or basemap.strip().lower() not in BASEMAP_KINDS:
+            raise _MockError(400, 'INVALID_REQUEST',
+                             'basemap must be one of %s' % ', '.join(BASEMAP_KINDS))
+        basemap = basemap.strip().lower()
         with self._lock:
             created = name not in self.maps
-            self.maps.setdefault(name, [])
+            layers = self.maps.setdefault(name, [])
+            basemap_layer = None
+            if basemap != 'none':
+                basemap_layer = 'World Hillshade' if basemap == 'world_hillshade_light' else basemap
+                layers.append({'name': basemap_layer, 'data_path': 'basemap://' + basemap,
+                               'visible': True})
             return {'map': name, 'created': created, 'clear_default_basemaps': clear,
+                    'basemap': basemap, 'basemap_layer': basemap_layer, 'warnings': [],
                     'maps': list(self.maps.keys())}
 
     def _add_layer(self, body):

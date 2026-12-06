@@ -56,6 +56,12 @@ namespace GeoCartoBridge
         /// <summary>The layer insertion positions accepted by POST /map/add_layer.</summary>
         public static readonly string[] LayerPositions = { "top", "bottom" };
 
+        /// <summary>Optional basemaps accepted by POST /map/create.</summary>
+        public static readonly string[] BasemapKinds =
+        {
+            "none", "world_hillshade_light", "light_gray", "world_topo",
+        };
+
         /// <summary>The north arrow styles accepted by layout assembly endpoints.</summary>
         public static readonly string[] NorthArrowStyles = { "default", "compass", "compass_rose" };
 
