@@ -843,6 +843,71 @@ def _boxes_intersect(left, right):
                 or left[3] <= right[1] or right[3] <= left[1])
 
 
+def _compact_title_box(layout, title, endpoints):
+    """Return [x0, y0, x1, y1] for the compact inside-plot title pill, avoiding A/A' capsules."""
+    if not (title and layout['title_inside']):
+        return None
+    title_font = layout['fonts']['title']
+    title_width = _text_width_px(title, title_font) + title_font * 0.7
+    box_height = title_font * 1.18 + title_font * 0.36
+    plot_left = layout['left']
+    plot_right = layout['left'] + layout['plot_width']
+    box_y = layout['top'] + 6.0
+    box_x = plot_left + 6.0
+    candidate = [box_x, box_y, box_x + title_width, box_y + box_height]
+    start_box = endpoints['start']['box']
+    if _boxes_intersect(candidate, start_box):
+        shifted_x = start_box[2] + 8.0
+        if shifted_x + title_width <= plot_right - 6.0:
+            box_x = shifted_x
+    end_box = endpoints['end']['box']
+    candidate = [box_x, box_y, box_x + title_width, box_y + box_height]
+    if _boxes_intersect(candidate, end_box):
+        alt_x = max(plot_left + 6.0, end_box[0] - title_width - 8.0)
+        if not _boxes_intersect([alt_x, box_y, alt_x + title_width, box_y + box_height], start_box):
+            box_x = alt_x
+    box_x = min(max(box_x, plot_left + 6.0), max(plot_left + 6.0, plot_right - title_width - 6.0))
+    return [box_x, box_y, box_x + title_width, box_y + box_height]
+
+
+def _compact_marker_layout(layout, markers, title_box, endpoints):
+    """Place compact landmark labels horizontally upright with automatic row staggering."""
+    if not markers:
+        return []
+    font_px = layout['fonts']['marker']
+    row_height = font_px * 1.28 + 4.0
+    plot_left = layout['left']
+    plot_right = layout['left'] + layout['plot_width']
+    baseline = layout['baseline_y']
+    occupied = []
+    if title_box is not None:
+        occupied.append([title_box[0] - 4.0, title_box[1] - 2.0,
+                         title_box[2] + 4.0, title_box[3] + 6.0])
+    for endpoint in (endpoints['start'], endpoints['end']):
+        ebox = endpoint['box']
+        occupied.append([ebox[0] - 4.0, ebox[1] - 4.0, ebox[2] + 4.0, ebox[3] + 4.0])
+    placements = []
+    for marker in markers:
+        x_value = _map_x(marker['distance_km'], layout)
+        text_w = _text_width_px(marker['label'], font_px)
+        half_w = text_w * 0.5
+        cx = min(max(x_value, plot_left + half_w + 6.0),
+                 max(plot_left + half_w + 6.0, plot_right - half_w - 6.0))
+        chosen_y = layout['top'] + 8.0
+        for row in range(6):
+            cand_y = layout['top'] + 8.0 + row * row_height
+            if cand_y + font_px > baseline - 14.0:
+                break
+            cand_box = [cx - half_w - 4.0, cand_y - 2.0,
+                        cx + half_w + 4.0, cand_y + font_px + 2.0]
+            if not any(_boxes_intersect(cand_box, other) for other in occupied):
+                chosen_y = cand_y
+                occupied.append(cand_box)
+                break
+        placements.append((cx, chosen_y))
+    return placements
+
+
 def _endpoint_label_boxes(layout, runs, start_label, end_label):
     """Return white-capsule boxes for A/A' plus a collision-free flag."""
     fonts = layout['fonts']
@@ -1054,7 +1119,9 @@ def render_profile_svg(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
         'font-family="Arial, Helvetica, sans-serif" font-size="%.2f" fill="%s">'
         'Elevation (m)</text>'
         % (unit_x, unit_y, unit_x, unit_y, fonts['unit'], _rgb_hex(style['muted'])))
-    for marker in markers:
+    title_box = _compact_title_box(layout, title, endpoints)
+    compact_markers = _compact_marker_layout(layout, markers, title_box, endpoints) if compact else []
+    for idx, marker in enumerate(markers):
         x_value = _map_x(marker['distance_km'], layout)
         elevation = _elevation_at(distances, elevations, marker['distance_km'])
         parts.append(
@@ -1068,14 +1135,14 @@ def render_profile_svg(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
                 % (x_value, _map_y(elevation, layout), _rgb_hex(style['marker']),
                    _rgb_hex(style['background'])))
         marker_halo = (' stroke="#FFFFFF" stroke-width="%.2f" paint-order="stroke" '
-                       'stroke-linejoin="round"' % max(2.0, fonts['marker'] * 0.2))
+                       'stroke-linejoin="round"' % max(2.0, fonts['marker'] * 0.22))
         if compact:
+            cx, label_y = compact_markers[idx]
             parts.append(
-                '<text x="%.2f" y="%.2f" transform="rotate(-90 %.2f %.2f)" '
-                'text-anchor="end" font-family="Arial, Helvetica, sans-serif" '
+                '<text x="%.2f" y="%.2f" text-anchor="middle" '
+                'font-family="Arial, Helvetica, sans-serif" '
                 'font-size="%.2f" font-weight="600" fill="%s"%s>%s</text>'
-                % (x_value + fonts['marker'] * 0.34, layout['top'] + 6.0,
-                   x_value + fonts['marker'] * 0.34, layout['top'] + 6.0,
+                % (cx, label_y + fonts['marker'] * 0.85,
                    fonts['marker'], _rgb_hex(style['marker']), marker_halo,
                    _xml(marker['label'])))
         else:
@@ -1110,12 +1177,11 @@ def render_profile_svg(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
         x_value, y_value = endpoint['point']
         parts.append('<circle cx="%.2f" cy="%.2f" r="3.4" fill="%s"/>'
                      % (x_value, y_value, _rgb_hex(style['line'])))
-    if title and layout['title_inside']:
+    if title_box is not None:
         title_font = fonts['title']
-        title_width = _text_width_px(title, title_font) + title_font * 0.7
-        box_x = plot_left + 6.0
-        box_y = layout['top'] + 6.0
-        box_height = title_font * 1.18 + title_font * 0.36
+        box_x, box_y = title_box[0], title_box[1]
+        title_width = title_box[2] - title_box[0]
+        box_height = title_box[3] - title_box[1]
         parts.append(
             '<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" rx="%.2f" '
             'fill="#FFFFFF" fill-opacity="0.95" stroke="%s" stroke-width="0.7"/>'
@@ -1373,7 +1439,9 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
     if title and not layout['title_inside']:
         _draw_text(draw, (plot_left, fonts['title'] * 1.05 * scale), title,
                    title_font, style['text'], anchor='ls')
-    for marker in markers:
+    title_box = _compact_title_box(layout, title, endpoints)
+    compact_markers = _compact_marker_layout(layout, markers, title_box, endpoints) if compact else []
+    for idx, marker in enumerate(markers):
         x_value = sx(marker['distance_km'])
         elevation = _elevation_at(distances, elevations, marker['distance_km'])
         _draw_dashed_line(draw, (x_value, top), (x_value, baseline),
@@ -1386,18 +1454,12 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
                           x_value + radius, y_value + radius],
                          fill=style['marker'], outline=style['background'],
                          width=max(1, scale))
-        marker_stroke = max(1, int(fonts['marker'] * 0.2 * scale))
+        marker_stroke = max(1, int(fonts['marker'] * 0.22 * scale))
         if compact:
-            text_length = _text_width_px(marker['label'], fonts['marker']) * scale
-            center_y = top + 6 * scale + text_length / 2.0
-            if text_length < plot_height - 8 * scale:
-                center_y = min(max(center_y, top + text_length / 2.0 + 4 * scale),
-                               baseline - text_length / 2.0 - 4 * scale)
-            _draw_vertical_text(
-                canvas, Image, ImageDraw,
-                (x_value + fonts['marker'] * 0.34 * scale, center_y),
-                marker['label'], marker_font, style['marker'],
-                stroke_width=marker_stroke)
+            cx, label_y = compact_markers[idx]
+            _draw_text(draw, (cx * scale, label_y * scale),
+                       marker['label'], marker_font, style['marker'], anchor='ma',
+                       stroke_width=marker_stroke, stroke_fill=style['background'])
         else:
             anchor = 'ma'
             if x_value < plot_left + 40 * scale:
@@ -1421,11 +1483,11 @@ def render_profile_png(samples, total_length_km, *, width_px=DEFAULT_WIDTH_PX,
         radius = 3.4 * scale
         draw.ellipse([x_value - radius, y_value - radius,
                       x_value + radius, y_value + radius], fill=style['line'])
-    if title and layout['title_inside']:
-        title_width = (_text_width_px(title, fonts['title']) + fonts['title'] * 0.7) * scale
-        box_x = (layout['left'] + 6.0) * scale
-        box_y = (layout['top'] + 6.0) * scale
-        box_height = (fonts['title'] * 1.18 + fonts['title'] * 0.36) * scale
+    if title_box is not None:
+        box_x = title_box[0] * scale
+        box_y = title_box[1] * scale
+        title_width = (title_box[2] - title_box[0]) * scale
+        box_height = (title_box[3] - title_box[1]) * scale
         _draw_capsule(
             draw, [box_x, box_y, box_x + title_width, box_y + box_height],
             box_height * 0.24, style['background'], style['grid'], max(1, scale))
