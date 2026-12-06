@@ -1,5 +1,6 @@
 """Offline tests for the localhost Pro HTTP bridge and the MCP JSON-RPC server (T06)."""
 
+import base64
 import io
 import json
 import os
@@ -24,6 +25,42 @@ from pro_http_bridge import (  # noqa: E402
     BridgeNotRunningError, BridgeTimeoutError, MockProBridgeServer, NoOpenProjectError,
     ProBridgeError, ProHttpBridgeClient,
 )
+
+try:  # Pillow ships with ArcGIS Pro but is optional on minimal CI images
+    from PIL import Image as PILImage
+    HAS_PIL = True
+except ImportError:  # pragma: no cover - depends on the CI image
+    PILImage = None
+    HAS_PIL = False
+
+# A valid 1x1 PNG, used to exercise the no-Pillow raw-bytes fallback anywhere.
+TINY_PNG_BYTES = base64.b64decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
+
+
+def block_pil_import(real_import):
+    def blocked(name, *args, **kwargs):
+        if name == 'PIL' or name.startswith('PIL.'):
+            raise ImportError('No module named PIL')
+        return real_import(name, *args, **kwargs)
+    return blocked
+
+
+class ImageWritingBridge:
+    """Minimal bridge double whose export writes caller-supplied bytes."""
+
+    def __init__(self, payload, write=True):
+        self.payload = payload
+        self.write = write
+        self.calls = []
+
+    def export_layout(self, layout_name, output_path, dpi=300, step_desc=None):
+        self.calls.append((layout_name, output_path, dpi))
+        if self.write:
+            Path(output_path).write_bytes(self.payload)
+        return {'exported': True, 'layout': layout_name,
+                'output_path': output_path, 'dpi': int(dpi)}
+
 
 
 def free_port():
@@ -749,15 +786,16 @@ class MCPProtocolTests(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(rpc(self.server, 'ping')['result'], {})
 
-    def test_tools_list_contains_sixteen_tools(self):
+    def test_tools_list_contains_seventeen_tools(self):
         tools = rpc(self.server, 'tools/list')['result']['tools']
-        self.assertEqual(len(tools), 16)
+        self.assertEqual(len(tools), 17)
         self.assertEqual([tool['name'] for tool in tools], [
             'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
             'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
             'optimize_layout', 'render_academic_map', 'list_academic_templates',
             'analyze_water_context', 'plan_multipanel_layout', 'get_spatial_stats_symbology',
             'discover_local_data', 'fetch_admin_boundary',
+            'analyze_spatiotemporal_evolution',
         ])
 
     def test_tools_list_schemas(self):
@@ -775,6 +813,22 @@ class MCPProtocolTests(unittest.TestCase):
         self.assertEqual(tools['pro_bridge_status']['inputSchema']['required'], [])
         self.assertEqual(tools['pro_live_export']['inputSchema']['required'],
                          ['layout_name', 'output_path'])
+        self.assertIn('return_preview',
+                      tools['pro_live_export']['inputSchema']['properties'])
+        self.assertIn('preview_max_px',
+                      tools['pro_live_export']['inputSchema']['properties'])
+        self.assertEqual(
+            tools['pro_live_export']['inputSchema']['properties']['return_preview']['default'],
+            False)
+        self.assertEqual(
+            tools['pro_live_export']['inputSchema']['properties']['preview_max_px']['default'],
+            1200)
+        self.assertEqual(
+            tools['analyze_spatiotemporal_evolution']['inputSchema']['required'],
+            ['snapshots'])
+        self.assertIn(
+            'snapshots',
+            tools['analyze_spatiotemporal_evolution']['inputSchema']['properties'])
         self.assertIn('sample_kind',
                       tools['optimize_layout']['inputSchema']['properties'])
         self.assertIn('polygons', tools['optimize_layout']['inputSchema']['properties'])
@@ -914,6 +968,145 @@ class MCPToolTests(unittest.TestCase):
         }))
         self.assertTrue(payload['exported'])
         self.assertTrue(Path(output).exists())
+
+    def test_pro_live_export_default_keeps_one_text_block(self):
+        output = str(Path(self.tempdir.name) / 'plain.png')
+        response = tool_call(self.server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': output,
+        })
+        result = response['result']
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(len(result['content']), 1)
+        self.assertEqual(result['content'][0]['type'], 'text')
+        payload = json.loads(result['content'][0]['text'])
+        self.assertNotIn('preview', payload)
+        self.assertNotIn('preview_warning', payload)
+
+    @unittest.skipUnless(HAS_PIL, 'Pillow is required to build and decode the preview fixture')
+    def test_pro_live_export_preview_returns_mcp_image_block(self):
+        buffer = io.BytesIO()
+        PILImage.new('RGB', (600, 300), (30, 120, 200)).save(buffer, format='PNG')
+        bridge = ImageWritingBridge(buffer.getvalue())
+        server = GeoCartoMCPServer(bridge=bridge)
+        output = str(Path(self.tempdir.name) / 'preview.png')
+        response = tool_call(server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': output,
+            'return_preview': True, 'preview_max_px': 256,
+        })
+        result = response['result']
+        self.assertFalse(result['isError'], result)
+        self.assertEqual([block['type'] for block in result['content']],
+                         ['text', 'image'])
+        image_block = result['content'][1]
+        self.assertEqual(image_block['mimeType'], 'image/jpeg')
+        payload = json.loads(result['content'][0]['text'])
+        self.assertTrue(payload['preview']['returned'])
+        self.assertEqual(payload['preview']['mime_type'], 'image/jpeg')
+        self.assertLessEqual(max(payload['preview']['width'],
+                                 payload['preview']['height']), 256)
+        self.assertNotIn('preview_warning', payload)
+        decoded = base64.b64decode(image_block['data'])
+        with PILImage.open(io.BytesIO(decoded)) as image:
+            self.assertEqual(image.format, 'JPEG')
+            self.assertLessEqual(max(image.size), 256)
+            self.assertAlmostEqual(image.size[0] / image.size[1], 2.0, places=1)
+
+    def test_pro_live_export_preview_without_pillow_inlines_small_image(self):
+        bridge = ImageWritingBridge(TINY_PNG_BYTES)
+        server = GeoCartoMCPServer(bridge=bridge)
+        output = str(Path(self.tempdir.name) / 'tiny.png')
+        real_import = __import__
+        with mock.patch('builtins.__import__',
+                        side_effect=block_pil_import(real_import)):
+            response = tool_call(server, 'pro_live_export', {
+                'layout_name': 'L', 'output_path': output, 'return_preview': True,
+            })
+        result = response['result']
+        self.assertFalse(result['isError'], result)
+        self.assertEqual([block['type'] for block in result['content']],
+                         ['text', 'image'])
+        image_block = result['content'][1]
+        self.assertEqual(image_block['mimeType'], 'image/png')
+        self.assertEqual(base64.b64decode(image_block['data']), TINY_PNG_BYTES)
+        payload = json.loads(result['content'][0]['text'])
+        self.assertEqual(payload['preview']['encoder'], 'raw_bytes')
+        self.assertFalse(payload['preview']['pillow_available'])
+        self.assertNotIn('preview_warning', payload)
+
+    def test_pro_live_export_preview_without_pillow_warns_for_large_image(self):
+        bridge = ImageWritingBridge(TINY_PNG_BYTES)
+        server = GeoCartoMCPServer(bridge=bridge)
+        output = str(Path(self.tempdir.name) / 'large.png')
+        real_import = __import__
+        with mock.patch('mcp_server.PREVIEW_FALLBACK_MAX_BYTES', 16), \
+                mock.patch('builtins.__import__',
+                           side_effect=block_pil_import(real_import)):
+            response = tool_call(server, 'pro_live_export', {
+                'layout_name': 'L', 'output_path': output, 'return_preview': True,
+            })
+        result = response['result']
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(len(result['content']), 1)
+        payload = json.loads(result['content'][0]['text'])
+        self.assertFalse(payload['preview']['returned'])
+        self.assertIn('preview_unavailable', payload['preview_warning'])
+        self.assertIn('Pillow', payload['preview_warning'])
+
+    def test_pro_live_export_preview_missing_file_warns_without_failing(self):
+        bridge = ImageWritingBridge(b'', write=False)
+        server = GeoCartoMCPServer(bridge=bridge)
+        output = str(Path(self.tempdir.name) / 'missing.png')
+        response = tool_call(server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': output, 'return_preview': True,
+        })
+        result = response['result']
+        self.assertFalse(result['isError'], result)
+        self.assertEqual(len(result['content']), 1)
+        payload = json.loads(result['content'][0]['text'])
+        self.assertFalse(payload['preview']['returned'])
+        self.assertIn('does not exist', payload['preview_warning'])
+
+    def test_pro_live_export_preview_max_px_minimum(self):
+        bridge = ImageWritingBridge(TINY_PNG_BYTES)
+        server = GeoCartoMCPServer(bridge=bridge)
+        response = tool_call(server, 'pro_live_export', {
+            'layout_name': 'L', 'output_path': str(Path(self.tempdir.name) / 'x.png'),
+            'return_preview': True, 'preview_max_px': 200,
+        })
+        text = tool_error(self, response)
+        self.assertIn('preview_max_px', text)
+
+    def test_analyze_spatiotemporal_evolution_tool(self):
+        payload = tool_payload(self, tool_call(
+            self.server, 'analyze_spatiotemporal_evolution', {
+                'snapshots': [
+                    {'year': 1975, 'points': [[0, 0, 1], [10, 0, 3]]},
+                    {'year': 2025, 'points': [[0, 0, 1], [30, 0, 3]]},
+                ],
+                'kde_bandwidth_m': 5.0,
+                'kde_grid_size': 16,
+            }))
+        self.assertEqual([period['year'] for period in payload['periods']],
+                         [1975, 2025])
+        self.assertAlmostEqual(payload['periods'][0]['centroid']['x'], 7.5)
+        self.assertAlmostEqual(payload['periods'][1]['centroid']['x'], 22.5)
+        segment = payload['migration']['segments'][0]
+        self.assertAlmostEqual(segment['distance_m'], 15.0)
+        self.assertAlmostEqual(segment['azimuth_deg'], 90.0)
+        self.assertEqual(len(payload['sde']['periods'][0]['ring']), 73)
+        self.assertAlmostEqual(payload['kde']['periods'][0]['density_sum'], 4.0)
+        self.assertFalse(payload['warnings'])
+
+    def test_analyze_spatiotemporal_evolution_rejects_bad_snapshots(self):
+        text = tool_error(self, tool_call(
+            self.server, 'analyze_spatiotemporal_evolution',
+            {'snapshots': [{'points': [[0, 0]]}]}))
+        self.assertIn('missing required', text.lower())
+        text = tool_error(self, tool_call(
+            self.server, 'analyze_spatiotemporal_evolution',
+            {'snapshots': [{'year': 2000, 'points': [[0, 0]]},
+                           {'year': 2000, 'points': [[1, 1]]}]}))
+        self.assertIn('duplicate snapshot year', text)
 
     def test_pro_live_export_qa_block(self):
         output = Path(self.tempdir.name) / 'blocked.png'
@@ -1067,7 +1260,7 @@ class MCPToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
-        self.assertEqual(len(lines[1]['result']['tools']), 16)
+        self.assertEqual(len(lines[1]['result']['tools']), 17)
         payload = json.loads(lines[2]['result']['content'][0]['text'])
         self.assertEqual(payload['scene_type'], 'coastal_ocean')
 
