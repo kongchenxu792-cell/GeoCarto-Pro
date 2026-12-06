@@ -29,7 +29,7 @@ from pathlib import Path
 
 __all__ = [
     'BRIDGE_API_VERSION', 'DEFAULT_HOST', 'DEFAULT_PORT', 'DEFAULT_AGENT_NAME',
-    'AGENT_ACTIVE_SECONDS', 'STYLE_KINDS', 'RESAMPLINGS', 'TEMPLATE_STYLE_DEFAULTS',
+    'AGENT_ACTIVE_SECONDS', 'STYLE_KINDS', 'MARKER_STYLES', 'RESAMPLINGS', 'TEMPLATE_STYLE_DEFAULTS',
     'TEMPLATE_STYLE_KEYS',
     'ProBridgeError', 'BridgeNotRunningError', 'NoOpenProjectError', 'BridgeTimeoutError',
     'BridgeCommandError', 'BridgeAuthError',
@@ -45,9 +45,11 @@ LOOPBACK_HOSTS = frozenset(('127.0.0.1', 'localhost', '::1'))
 _AUTH_CODES = frozenset(('AUTH_FAILED', 'UNAUTHORIZED', 'FORBIDDEN', 'INVALID_TOKEN'))
 _JSON_HEADERS = {'Content-Type': 'application/json; charset=utf-8'}
 STYLE_KINDS = (
-    'raster_classify', 'raster_unique', 'polygon_outline',
-    'polygon_unique', 'polygon_graduated', 'point_symbol', 'line_symbol',
+    'raster_classify', 'raster_unique', 'raster_stretch', 'polygon_outline',
+    'polygon_unique', 'polygon_graduated', 'polygon_hatch', 'point_symbol', 'line_symbol',
 )
+MARKER_STYLES = ('circle', 'double_circle', 'square', 'triangle', 'diamond', 'star',
+                 'cross', 'plus', 'city_seat')
 LAYER_POSITIONS = ('top', 'bottom')
 NORTH_ARROW_STYLES = ('default', 'compass', 'compass_rose')
 RESAMPLINGS = ('bilinear', 'nearest', 'cubic')
@@ -86,6 +88,7 @@ DEFAULT_STEP_DESCRIPTIONS = {
     '/layout/assemble_academic': '装配学术版面',
     '/layout/assemble_multipanel': '装配多图框学术版面',
     '/layout/tweak_element': '微调布局元素',
+    '/layout/add_picture': '插入布局图片',
     '/layout/export': '导出出版级图件',
     '/layout/save_template': '保存版面模板',
     '/project/save': '保存工程',
@@ -96,6 +99,7 @@ ERROR_DIAGNOSTICS = {
     'LAYER_NOT_FOUND': '目标图层不存在，请确认图层名称或先加载数据。',
     'LAYOUT_NOT_FOUND': '目标布局不存在，请确认布局名称或先创建布局。',
     'ELEMENT_NOT_FOUND': '目标布局元素不存在，请先装配版面并核对 element_name（如 title / legend / scalebar / north_arrow / locator_frame）。',
+    'PICTURE_FAILED': '布局图片插入失败，请确认 image_path 为本地 PNG/JPG/BMP/TIFF，rect 宽高为正且布局已创建。',
     'AUTH_FAILED': '桥接令牌不匹配，请检查 GEOCARTO_BRIDGE_TOKEN 与客户端 token。',
     'STYLE_FAILED': '图层符号化失败，请检查分级断点、颜色数量与图层类型。',
     'EXPORT_FAILED': '版面导出失败，请检查输出路径权限、文件占用与磁盘空间。',
@@ -170,6 +174,24 @@ def _required_text(body, key):
     return value.strip()
 
 
+def _optional_text(body, key):
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('%s must be a non-empty string or null' % key)
+    return value.strip()
+
+
+def _optional_number(body, key):
+    value = body.get(key)
+    if value is None:
+        return None
+    if not _is_number(value):
+        raise ValueError('%s must be a finite number or null' % key)
+    return float(value)
+
+
 def _number_list(value, key, minimum_length=2):
     if not isinstance(value, (list, tuple)) or len(value) < minimum_length:
         raise ValueError('%s must be a list of at least %d numbers' % (key, minimum_length))
@@ -209,7 +231,10 @@ def _style_payload(body):
         outline_rgb = [25, 25, 25]
     if not _valid_rgb(outline_rgb):
         raise ValueError('outline_rgb must be three integers in 0..255')
-    outline_width = body.get('outline_width_pt', 1.2)
+    outline_width = body.get('outline_width_pt')
+    if outline_width is None:
+        outline_width = 1.0 if style_kind == 'polygon_hatch' else (
+            0.5 if style_kind in ('polygon_unique', 'polygon_graduated') else 1.2)
     if not _is_number(outline_width) or outline_width <= 0:
         raise ValueError('outline_width_pt must be a positive number')
     payload = {
@@ -291,17 +316,44 @@ def _style_payload(body):
             'colors': [[int(channel) for channel in color] for color in colors],
             'classes': count,
         })
+    elif style_kind == 'raster_stretch':
+        colors = body.get('colors')
+        if not isinstance(colors, (list, tuple)) or len(colors) < 2:
+            raise ValueError('colors must contain at least 2 RGB triples')
+        if any(not _valid_rgb(color) for color in colors):
+            raise ValueError('colors must be RGB triples in 0..255')
+        minimum = _optional_number(body, 'min_value')
+        maximum = _optional_number(body, 'max_value')
+        if (minimum is None) != (maximum is None):
+            raise ValueError('min_value and max_value must be provided together')
+        if minimum is not None and maximum is not None and not maximum > minimum:
+            raise ValueError('max_value must be greater than min_value')
+        payload.update({
+            'colors': [[int(channel) for channel in color] for color in colors],
+            'min_value': minimum,
+            'max_value': maximum,
+            'label_low': _optional_text(body, 'label_low'),
+            'label_high': _optional_text(body, 'label_high'),
+            'classes': 1,
+        })
+        if payload['resampling'] is None:
+            payload['resampling'] = 'bilinear'
     else:
         fill_rgb = body.get('fill_rgb')
         if fill_rgb is not None:
             if not _valid_rgb(fill_rgb):
                 raise ValueError('fill_rgb must be three integers in 0..255 or null')
             fill_rgb = [int(channel) for channel in fill_rgb]
-        fill_alpha = body.get('fill_alpha', 100.0)
+        fill_alpha = body.get('fill_alpha', 0.0 if style_kind == 'polygon_hatch' else 100.0)
         if fill_alpha is None:
-            fill_alpha = 100.0
+            fill_alpha = 0.0 if style_kind == 'polygon_hatch' else 100.0
         if not _is_number(fill_alpha) or not 0 <= fill_alpha <= 100:
             raise ValueError('fill_alpha must be a number in 0..100')
+        label_color = body.get('label_color_rgb', [18, 18, 18])
+        if label_color is None:
+            label_color = [18, 18, 18]
+        if not _valid_rgb(label_color):
+            raise ValueError('label_color_rgb must be three integers in 0..255')
         label_field = body.get('label_field')
         if label_field is not None:
             if not isinstance(label_field, str) or not label_field.strip():
@@ -323,10 +375,14 @@ def _style_payload(body):
             'label_field': label_field,
             'label_font': label_font,
             'label_size_pt': float(label_size_pt),
+            'label_color_rgb': [int(channel) for channel in label_color],
             'classes': 1,
         }
         if style_kind == 'point_symbol':
-            extra['marker_style'] = body.get('marker_style') or 'circle'
+            marker_style = body.get('marker_style') or 'circle'
+            if marker_style not in MARKER_STYLES:
+                raise ValueError('marker_style must be one of %s' % ', '.join(MARKER_STYLES))
+            extra['marker_style'] = marker_style
             extra['size_pt'] = float(body.get('size_pt') or 7.0)
             if body.get('field'):
                 extra['field'] = _required_text(body, 'field')
@@ -343,6 +399,23 @@ def _style_payload(body):
                 if body.get('line_widths') is not None:
                     extra['line_widths'] = [float(v) for v in body['line_widths']]
                 extra['classes'] = max(1, len(body.get('colors') or []))
+        elif style_kind == 'polygon_hatch':
+            hatch_rgb = body.get('hatch_rgb', payload['outline_rgb'])
+            if hatch_rgb is None:
+                hatch_rgb = payload['outline_rgb']
+            if not _valid_rgb(hatch_rgb):
+                raise ValueError('hatch_rgb must be three integers in 0..255')
+            hatch_angle = _optional_number(body, 'hatch_angle_deg')
+            hatch_separation = _optional_number(body, 'hatch_separation_pt')
+            hatch_width = _optional_number(body, 'hatch_width_pt')
+            extra.update({
+                'hatch_rgb': [int(channel) for channel in hatch_rgb],
+                'hatch_angle_deg': 45.0 if hatch_angle is None else hatch_angle,
+                'hatch_separation_pt': 4.5 if hatch_separation is None else hatch_separation,
+                'hatch_width_pt': 0.8 if hatch_width is None else hatch_width,
+            })
+            if extra['hatch_separation_pt'] <= 0 or extra['hatch_width_pt'] <= 0:
+                raise ValueError('hatch_separation_pt and hatch_width_pt must be positive')
         payload.update(extra)
     return payload
 
@@ -849,11 +922,13 @@ class ProHttpBridgeClient:
         return self._request('POST', '/project/save', {}, step_desc=step_desc)
 
     def style_layer(self, map_name, layer_name, style_kind, breaks=None, labels=None,
-                    colors=None, unique_values=None, outline_rgb=None, outline_width_pt=1.2,
+                    colors=None, unique_values=None, outline_rgb=None, outline_width_pt=None,
                     transparency=0.0, resampling=None, blend_mode=None, fill_rgb=None,
-                    fill_alpha=100.0, label_field=None, label_font=None, label_size_pt=9.5,
+                    fill_alpha=None, label_field=None, label_font=None, label_size_pt=9.5,
                     field=None, marker_style=None, size_pt=None, dash_pattern=None,
-                    line_widths=None, step_desc=None):
+                    line_widths=None, step_desc=None, min_value=None, max_value=None,
+                    label_low=None, label_high=None, hatch_rgb=None, hatch_angle_deg=None,
+                    hatch_separation_pt=None, hatch_width_pt=None, label_color_rgb=None):
         """``POST /layer/style``: apply an academic raster/vector style to a live layer."""
         raw = {
             'map_name': map_name,
@@ -884,6 +959,14 @@ class ProHttpBridgeClient:
             raw['dash_pattern'] = dash_pattern
         if line_widths is not None:
             raw['line_widths'] = line_widths
+        for key, value in (('min_value', min_value), ('max_value', max_value),
+                           ('label_low', label_low), ('label_high', label_high),
+                           ('hatch_rgb', hatch_rgb), ('hatch_angle_deg', hatch_angle_deg),
+                           ('hatch_separation_pt', hatch_separation_pt),
+                           ('hatch_width_pt', hatch_width_pt),
+                           ('label_color_rgb', label_color_rgb)):
+            if value is not None:
+                raw[key] = value
         payload = _style_payload(raw)
         return self._request('POST', '/layer/style', payload, step_desc=step_desc)
 
@@ -1026,6 +1109,48 @@ class ProHttpBridgeClient:
             'layout_name': layout_name.strip(),
             'output_path': output_path.strip(),
         }, step_desc=step_desc)
+
+    def add_layout_picture(self, layout_name, image_path, rect, name='picture',
+                           border_rgb=None, border_width_pt=None, background_rgb=None,
+                           step_desc=None):
+        """``POST /layout/add_picture``: embed a local PNG/JPG/BMP/TIFF into a live layout.
+
+        ``rect`` is ``[x_mm, y_mm, width_mm, height_mm]``.  Passing ``border_rgb``,
+        ``border_width_pt`` or ``background_rgb`` draws a white card with a thin border behind
+        the picture (for elevation profiles / statistics insets).
+        """
+        if not isinstance(layout_name, str) or not layout_name.strip():
+            raise ValueError('layout_name must be a non-empty string')
+        if not isinstance(image_path, str) or not image_path.strip():
+            raise ValueError('image_path must be a non-empty string')
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError('name must be a non-empty string')
+        rect = list(rect) if isinstance(rect, (list, tuple)) else rect
+        if not isinstance(rect, list) or len(rect) != 4:
+            raise ValueError('rect must be [x_mm, y_mm, width_mm, height_mm]')
+        if any(not _is_number(value) for value in rect):
+            raise ValueError('rect must contain only finite numbers')
+        if rect[2] <= 0 or rect[3] <= 0:
+            raise ValueError('rect width_mm and height_mm must be positive')
+        payload = {
+            'layout_name': layout_name.strip(),
+            'image_path': image_path.strip(),
+            'rect': [float(value) for value in rect],
+            'name': name.strip(),
+        }
+        if border_rgb is not None:
+            if not _valid_rgb(border_rgb):
+                raise ValueError('border_rgb must be three integers in 0..255 or null')
+            payload['border_rgb'] = [int(channel) for channel in border_rgb]
+        if border_width_pt is not None:
+            if not _is_number(border_width_pt) or border_width_pt <= 0:
+                raise ValueError('border_width_pt must be a positive number or null')
+            payload['border_width_pt'] = float(border_width_pt)
+        if background_rgb is not None:
+            if not _valid_rgb(background_rgb):
+                raise ValueError('background_rgb must be three integers in 0..255 or null')
+            payload['background_rgb'] = [int(channel) for channel in background_rgb]
+        return self._request('POST', '/layout/add_picture', payload, step_desc=step_desc)
 
     def run_arcpy_step(self, action, params, step_desc=None):
         """``POST /arcpy/run``: execute one Pro-side ArcPy/CIM step."""
@@ -1246,6 +1371,7 @@ class MockProBridgeServer:
         self.academic_layouts = {}
         self.multipanel_layouts = {}
         self.layout_elements = {}
+        self.layout_pictures = {}
         self.agent_name = None
         self.agent_version = None
         self._last_agent_seen = None
@@ -1529,8 +1655,8 @@ class MockProBridgeServer:
                 return self._status()
             if path in ('/project/ensure', '/map/create', '/map/add_layer', '/layer/style',
                         '/layout/create', '/layout/assemble_academic', '/layout/assemble_multipanel',
-                        '/layout/tweak_element', '/layout/export', '/layout/save_template',
-                        '/project/save', '/arcpy/run'):
+                        '/layout/tweak_element', '/layout/add_picture', '/layout/export',
+                        '/layout/save_template', '/project/save', '/arcpy/run'):
                 raise _MockError(405, 'METHOD_NOT_ALLOWED', 'Use POST for %s' % path)
             raise _MockError(404, 'NOT_FOUND', 'Unknown endpoint %s' % path)
         if method == 'POST':
@@ -1540,8 +1666,8 @@ class MockProBridgeServer:
                 raise _MockError(405, 'METHOD_NOT_ALLOWED', 'Use GET for %s' % path)
             if path not in ('/map/create', '/map/add_layer', '/layer/style', '/layout/create',
                             '/layout/assemble_academic', '/layout/assemble_multipanel',
-                            '/layout/tweak_element', '/layout/export', '/layout/save_template',
-                            '/project/save', '/arcpy/run'):
+                            '/layout/tweak_element', '/layout/add_picture', '/layout/export',
+                            '/layout/save_template', '/project/save', '/arcpy/run'):
                 raise _MockError(404, 'NOT_FOUND', 'Unknown endpoint %s' % path)
             self._require_project()
             if path == '/map/create':
@@ -1558,6 +1684,8 @@ class MockProBridgeServer:
                 return self._assemble_multipanel_layout(body)
             if path == '/layout/tweak_element':
                 return self._tweak_layout_element(body)
+            if path == '/layout/add_picture':
+                return self._add_layout_picture(body)
             if path == '/layout/export':
                 return self._export_layout(body)
             if path == '/layout/save_template':
@@ -1872,6 +2000,56 @@ class MockProBridgeServer:
                 'visible': element['visible'],
                 'text': element['text'],
                 'tweaked': True,
+            }
+
+    def _add_layout_picture(self, body):
+        layout_name = self._required_text(body, 'layout_name')
+        image_path = self._required_text(body, 'image_path')
+        rect = body.get('rect')
+        if (not isinstance(rect, (list, tuple)) or len(rect) != 4
+                or any(not _is_number(value) for value in rect)):
+            raise _MockError(400, 'INVALID_REQUEST',
+                             'rect must be [x_mm, y_mm, width_mm, height_mm] of finite numbers')
+        if rect[2] <= 0 or rect[3] <= 0:
+            raise _MockError(400, 'INVALID_REQUEST', 'rect width_mm and height_mm must be positive')
+        name = body.get('name') or 'picture'
+        if not isinstance(name, str) or not name.strip():
+            raise _MockError(400, 'INVALID_REQUEST', 'name must be a non-empty string or null')
+        extension = Path(image_path).suffix.lower()
+        if extension not in ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff'):
+            raise _MockError(400, 'INVALID_REQUEST', 'image_path must be a PNG, JPG, BMP or TIFF file')
+        if not Path(image_path).is_file():
+            raise _MockError(400, 'INVALID_REQUEST', 'image_path does not exist: %s' % image_path)
+        has_card = any(body.get(key) is not None
+                       for key in ('border_rgb', 'border_width_pt', 'background_rgb'))
+        border_rgb = body.get('border_rgb') or [90, 90, 90]
+        if not _valid_rgb(border_rgb):
+            raise _MockError(400, 'INVALID_REQUEST', 'border_rgb must be three integers in 0..255 or null')
+        border_width = body.get('border_width_pt', 0.8)
+        if not _is_number(border_width) or border_width <= 0:
+            raise _MockError(400, 'INVALID_REQUEST', 'border_width_pt must be a positive number or null')
+        background_rgb = body.get('background_rgb') or [255, 255, 255]
+        if not _valid_rgb(background_rgb):
+            raise _MockError(400, 'INVALID_REQUEST', 'background_rgb must be three integers in 0..255 or null')
+        rect_values = [float(value) for value in rect]
+        with self._lock:
+            if layout_name not in self.layouts:
+                raise _MockError(404, 'LAYOUT_NOT_FOUND', 'Layout %r does not exist' % layout_name)
+            self.layout_pictures.setdefault(layout_name, {})[name.strip()] = {
+                'image_path': image_path,
+                'rect': rect_values,
+                'card': has_card,
+                'border_rgb': [int(channel) for channel in border_rgb],
+                'border_width_pt': float(border_width),
+                'background_rgb': [int(channel) for channel in background_rgb],
+            }
+            return {
+                'layout': layout_name,
+                'element': name.strip(),
+                'image_path': image_path,
+                'rect': rect_values,
+                'card': has_card,
+                'created': True,
             }
 
     def _create_layout(self, body):

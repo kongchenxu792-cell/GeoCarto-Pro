@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 namespace GeoCartoBridge
 {
     /// <summary>
-    /// The thirteen Pro-side operations behind the bridge endpoints.  The HTTP layer only knows this
+    /// The fourteen Pro-side operations behind the bridge endpoints.  The HTTP layer only knows this
     /// interface; <see cref="ProOperations"/> implements it with the ArcGIS Pro SDK and the
     /// self-check host implements it with an in-memory fake.  Each method returns the "data" object
     /// of the envelope or throws a <see cref="BridgeException"/> with the HTTP status and code.
@@ -53,5 +53,8 @@ namespace GeoCartoBridge
 
         /// <summary>POST /layout/tweak_element</summary>
         Task<object> TweakLayoutElementAsync(JsonElement body);
+
+        /// <summary>POST /layout/add_picture</summary>
+        Task<object> AddLayoutPictureAsync(JsonElement body);
     }
 }

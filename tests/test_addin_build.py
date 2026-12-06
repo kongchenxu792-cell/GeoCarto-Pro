@@ -1,7 +1,7 @@
 """Tests for the GeoCarto HTTP Bridge ArcGIS Pro Add-In (T07 / T11 / T13).
 
 Two layers:
-- source/contract tests (always run): project file, DAML, the fourteen endpoints, error codes, request
+- source/contract tests (always run): project file, DAML, the fifteen endpoints, error codes, request
   and response fields, agent telemetry, security rules, absence of any trace of the previous plug-in;
 - build tests (run when dotnet, PowerShell and ArcGIS Pro are installed): build_addin.ps1 must compile
   with 0 warnings / 0 errors, the .esriAddinX must have the documented structure, and the real C#
@@ -41,10 +41,14 @@ METHOD_TO_ENDPOINT = {
     'SaveLayoutTemplateAsync': 'save_layout_template',
     'AssembleMultipanelLayoutAsync': 'assemble_multipanel',
     'TweakLayoutElementAsync': 'tweak_element',
+    'AddLayoutPictureAsync': 'add_picture',
 }
-POST_PATHS = ['/arcpy/run', '/layer/style', '/layout/assemble_academic', '/layout/assemble_multipanel',
-              '/layout/create', '/layout/export', '/layout/save_template', '/layout/tweak_element',
-              '/map/add_layer', '/map/create', '/project/ensure', '/project/save']
+POST_PATHS = ['/arcpy/run', '/layer/style', '/layout/add_picture', '/layout/assemble_academic',
+              '/layout/assemble_multipanel', '/layout/create', '/layout/export',
+              '/layout/save_template', '/layout/tweak_element', '/map/add_layer', '/map/create',
+              '/project/ensure', '/project/save']
+MARKER_STYLES = ('circle', 'double_circle', 'square', 'triangle', 'diamond', 'star',
+                 'cross', 'plus', 'city_seat')
 LEGACY_ENDPOINTS = ('health', 'status', 'ensure_project', 'create_map', 'add_layer', 'create_layout',
                     'export_layout', 'save_project', 'run_arcpy')
 SDK_REFERENCES = {
@@ -78,6 +82,8 @@ def mock_data_keys():
         created_layout = client.create_layout('Layout')
         client.assemble_academic_layout('Layout', 'Demo', 'Mock title', open_view=False)
         tweaked = client.tweak_layout_element('Layout', 'title', dx_mm=1.0)
+        picture = client.add_layout_picture('Layout', str(ROOT / 'docs' / 'images' / 'ui_ribbon_addin.png'),
+                                            [20.0, 20.0, 120.0, 50.0], name='mock_picture')
         return {
             'health': client.health(),
             'status': client.status(),
@@ -86,6 +92,7 @@ def mock_data_keys():
             'add_layer': client.add_layer('Demo', 'C:/data/a.shp', 'A'),
             'create_layout': created_layout,
             'tweak_element': tweaked,
+            'add_picture': picture,
             'export_layout': client.export_layout('Layout', 'C:/temp/x.png'),
             'save_project': client.save_project(),
             'run_arcpy': client.run_arcpy_step('clip', {}),
@@ -305,7 +312,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('internal sealed class GeoCartoModule : Module', read('GeoCartoModule.cs'))
         self.assertIn('internal sealed class StatusButton : Button', read('StatusButton.cs'))
 
-    def test_fourteen_endpoints_and_the_original_nine_stay_verbatim(self):
+    def test_fifteen_endpoints_and_the_original_nine_stay_verbatim(self):
         contract = read('BridgeContract.cs')
         self.assertIn('public const string ApiVersion = "1.0";', contract)
         self.assertIn('public const string AddInVersion = "0.5.0";', contract)
@@ -313,8 +320,8 @@ class AddinSourceContractTests(unittest.TestCase):
         posts = set(re.findall(r'"(/[a-z_/]+)"', contract[contract.index('PostEndpoints ='):contract.index('public static class Codes')]))
         self.assertEqual(gets, {'/health', '/status'})
         self.assertEqual(sorted(posts), POST_PATHS)
-        self.assertEqual(len(posts | gets), 14)
-        # Both C# and Python now expose all fourteen endpoints identically.
+        self.assertEqual(len(posts | gets), 15)
+        # Both C# and Python now expose all fifteen endpoints identically.
         python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
         python_paths = set(re.findall(r"'(/[a-z_/]+)'", python[python.index('def _route'):python.index('# --- endpoint state')]))
         self.assertEqual(python_paths, posts | gets)
@@ -324,9 +331,10 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('_executor.SaveLayoutTemplateAsync(body)', server)
         self.assertIn('_executor.AssembleMultipanelLayoutAsync(body)', server)
         self.assertIn('_executor.TweakLayoutElementAsync(body)', server)
+        self.assertIn('_executor.AddLayoutPictureAsync(body)', server)
         interface = read('IProOperationExecutor.cs')
-        self.assertEqual(len(re.findall(r'Task<object> \w+Async\(', interface)), 14)
-        self.assertEqual(len(METHOD_TO_ENDPOINT), 14)
+        self.assertEqual(len(re.findall(r'Task<object> \w+Async\(', interface)), 15)
+        self.assertEqual(len(METHOD_TO_ENDPOINT), 15)
 
     def test_error_codes_match_the_python_mock(self):
         contract = read('BridgeContract.cs')
@@ -335,7 +343,7 @@ class AddinSourceContractTests(unittest.TestCase):
         mock_codes = set(re.findall(r"_MockError\(\d+, '([A-Z_]+)'", python)) | {'AUTH_FAILED'}
         self.assertTrue(mock_codes <= codes, mock_codes - codes)
         for code in ('NO_OPEN_PROJECT', 'MAP_NOT_FOUND', 'LAYOUT_NOT_FOUND', 'ELEMENT_NOT_FOUND',
-                     'UNSUPPORTED_ACTION'):
+                     'PICTURE_FAILED', 'UNSUPPORTED_ACTION'):
             self.assertIn(code, codes)
         operations = read('ProOperations.cs')
         server = read('HttpBridgeServer.cs')
@@ -383,7 +391,10 @@ class AddinSourceContractTests(unittest.TestCase):
         for key in ('aprx_path', 'create_if_missing', 'switch_project', 'name', 'clear_default_basemaps',
                     'map_name', 'data_path', 'clear_existing', 'layer_name', 'visible', 'width_mm',
                     'height_mm', 'open_view', 'layout_name', 'element_name', 'dx_mm', 'text',
-                    'include_background', 'output_path', 'dpi', 'action', 'params'):
+                    'include_background', 'min_value', 'max_value', 'label_low', 'label_high',
+                    'hatch_rgb', 'hatch_angle_deg', 'hatch_separation_pt', 'hatch_width_pt',
+                    'label_color_rgb', 'marker_style', 'image_path', 'output_path', 'dpi',
+                    'action', 'params'):
             self.assertIn('"%s"' % key, operations, key)
 
     def test_security_rules_are_implemented(self):
@@ -486,33 +497,157 @@ class AddinSourceContractTests(unittest.TestCase):
 
     def test_layer_style_endpoint_contract(self):
         contract = read('BridgeContract.cs')
-        for kind in ('raster_classify', 'raster_unique', 'polygon_outline',
-                     'polygon_unique', 'polygon_graduated', 'point_symbol', 'line_symbol'):
+        kinds = ('raster_classify', 'raster_unique', 'raster_stretch', 'polygon_outline',
+                 'polygon_unique', 'polygon_graduated', 'polygon_hatch', 'point_symbol', 'line_symbol')
+        for kind in kinds:
             self.assertIn('"%s"' % kind, contract)
+        self.assertEqual(len(re.findall(r'"(?:raster|polygon|point|line)_\w+"', contract[
+            contract.index('StyleKinds ='):contract.index('MarkerStyles =')])), 9)
+        self.assertIn('public static readonly string[] MarkerStyles', contract)
+        for marker in ('circle', 'double_circle', 'square', 'triangle', 'diamond', 'star',
+                       'cross', 'plus'):
+            self.assertIn('"%s"' % marker, contract[contract.index('MarkerStyles ='):], marker)
         self.assertIn('public static readonly string[] ResamplingModes = { "bilinear", "nearest", "cubic" };', contract)
         operations = read('ProOperations.cs')
         block = csharp_method_source('StyleLayerAsync')
         for key in ('map_name', 'layer_name', 'style_kind', 'breaks', 'labels', 'colors', 'unique_values',
-                    'outline_rgb', 'outline_width_pt', 'transparency', 'resampling'):
+                    'outline_rgb', 'outline_width_pt', 'transparency', 'resampling',
+                    'min_value', 'max_value', 'label_low', 'label_high', 'hatch_rgb',
+                    'hatch_angle_deg', 'hatch_separation_pt', 'hatch_width_pt',
+                    'label_color_rgb', 'marker_style'):
             self.assertIn('"%s"' % key, block, key)
         self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', block),
                          ['map', 'layer', 'style_kind', 'classes', 'styled'])
         # native CIM path, no NuGet renderer package
-        self.assertIn('CIMRasterClassifyColorizer', operations)
-        self.assertIn('CIMRasterClassBreak', operations)
-        self.assertIn('CIMRasterUniqueValueColorizer', operations)
-        self.assertIn('CIMRasterUniqueValueGroup', operations)
-        self.assertIn('CIMSimpleRenderer', operations)
-        self.assertIn('CIMRGBColor', operations)
-        self.assertIn('ClassificationMethod.Manual', operations)
-        self.assertIn('MinimumBreak', operations)
-        self.assertIn('UpperBound', operations)
-        self.assertIn('RasterResamplingType.', operations)
-        self.assertIn('layer.GetDefinition()', operations)
-        self.assertIn('layer.SetDefinition(', operations)
-        self.assertIn('map.GetLayersAsFlattenedList()', operations)
-        self.assertIn('Array.IndexOf(BridgeContract.StyleKinds, styleKind)', operations)
+        for token in ('CIMRasterClassifyColorizer', 'CIMRasterClassBreak',
+                      'CIMRasterUniqueValueColorizer', 'CIMRasterUniqueValueGroup',
+                      'CIMRasterStretchColorizer', 'CIMMultipartColorRamp',
+                      'CIMLinearContinuousColorRamp', 'CIMHatchFill', 'CIMSolidStroke',
+                      'CIMSimpleRenderer', 'CIMRGBColor', 'ClassificationMethod.Manual',
+                      'MinimumBreak', 'UpperBound', 'RasterResamplingType.',
+                      'RasterStretchType.MinimumMaximum', 'RasterStretchType.Custom',
+                      'UseCustomStretchMinMax', 'CustomStretchMin', 'CustomStretchMax',
+                      'CIMRasterStretchClass', 'UseAdvancedLabeling',
+                      'layer.GetDefinition()', 'layer.SetDefinition(',
+                      'map.GetLayersAsFlattenedList()',
+                      'Array.IndexOf(BridgeContract.StyleKinds, styleKind)'):
+            self.assertIn(token, operations, token)
         self.assertNotIn('PackageReference', read('GeoCartoBridge.csproj'))
+
+    def test_raster_stretch_colorizer_contract(self):
+        operations = read('ProOperations.cs')
+        block = csharp_method_source('StyleLayerAsync')
+        self.assertIn('BridgeBody.RgbArrayAtLeast(body, "colors", 2)', block)
+        self.assertIn('BridgeBody.OptionalNumber(body, "min_value")', block)
+        self.assertIn('BridgeBody.OptionalNumber(body, "max_value")', block)
+        self.assertIn('BridgeBody.OptionalText(body, "label_low")', block)
+        self.assertIn('BridgeBody.OptionalText(body, "label_high")', block)
+        self.assertIn('resampling ??= "bilinear"', block)
+        for token in ('new CIMMultipartColorRamp', 'new CIMLinearContinuousColorRamp',
+                      'FromColor = RgbColor(colors[index])',
+                      'ToColor = RgbColor(colors[index + 1])',
+                      'Weights = Enumerable.Repeat(1.0, segments.Length).ToArray()',
+                      'RasterStretchType.Custom', 'RasterStretchType.MinimumMaximum',
+                      'UseCustomStretchMinMax', 'CustomStretchMin = stretchMin ?? 0.0',
+                      'CustomStretchMax = stretchMax ?? 0.0',
+                      'new CIMRasterStretchClass', 'UseAdvancedLabeling =',
+                      'Label = stretchLabelLow', 'Label = stretchLabelHigh'):
+            self.assertIn(token, operations, token)
+
+    def test_polygon_hatch_contract(self):
+        operations = read('ProOperations.cs')
+        block = csharp_method_source('StyleLayerAsync')
+        for key in ('hatch_rgb', 'hatch_angle_deg', 'hatch_separation_pt', 'hatch_width_pt'):
+            self.assertIn('"%s"' % key, block, key)
+        self.assertIn('BridgeBody.Number(body, "fill_alpha", 0.0)', block)
+        self.assertIn('BridgeBody.PositiveNumber(body, "outline_width_pt", 1.0)', block)
+        self.assertIn('BuildHatchPolygonSymbol(hatchFillColor, hatchRgb, outline, outlineWidth',
+                      operations)
+        for token in ('new CIMHatchFill', 'Rotation = angleDeg', 'Separation = separationPt',
+                      'Width = hatchWidthPt', 'new CIMSolidFill { Color = fillColor',
+                      'new CIMSolidStroke { Color = RgbColor(outline)'):
+            self.assertIn(token, operations, token)
+
+    def test_point_marker_styles_and_line_labels(self):
+        contract = read('BridgeContract.cs')
+        markers = contract[contract.index('MarkerStyles ='):contract.index('public static readonly string[] GraticuleStyles')]
+        self.assertEqual(len(MARKER_STYLES), 9)
+        for marker in MARKER_STYLES:
+            self.assertIn('"%s"' % marker, markers, marker)
+        operations = read('ProOperations.cs')
+        block = csharp_method_source('StyleLayerAsync')
+        self.assertIn('Array.IndexOf(BridgeContract.MarkerStyles, markerStyle)', block)
+        for enum in ('SimpleMarkerStyle.X', 'SimpleMarkerStyle.Cross', 'SimpleMarkerStyle.Square',
+                     'SimpleMarkerStyle.Triangle', 'SimpleMarkerStyle.Diamond',
+                     'SimpleMarkerStyle.Star'):
+            self.assertIn(enum, operations, enum)
+        self.assertIn('markerStyle is "city_seat" or "double_circle"', operations)
+        self.assertIn('LabelFeatureType.Line', operations)
+        self.assertIn('MaplexLinePlacementMethod.CenteredCurvedOnLine', operations)
+        self.assertIn('AlignLabelToLineDirection = true', operations)
+        self.assertIn('textSymbol.HaloSize = 1.6', operations)
+        self.assertIn('BridgeBody.Rgb(body, "label_color_rgb", new[] { 18, 18, 18 })', block)
+
+    def test_add_picture_endpoint_contract(self):
+        contract = read('BridgeContract.cs')
+        self.assertIn('"/layout/add_picture"', contract)
+        self.assertIn('public const string PictureFailed = "PICTURE_FAILED";', contract)
+        operations = csharp_method_source('AddLayoutPictureAsync')
+        self.assertIn('QueuedTask.Run<object>(', operations)
+        self.assertIn('CreatePictureGraphicElement(layout, envelope, imagePath', operations)
+        self.assertIn('new CIMPolygonSymbol', operations)
+        self.assertIn('rect must be [x_mm, y_mm, width_mm, height_mm]', operations)
+        self.assertIn('image_path must be a PNG, JPG, BMP or TIFF file', operations)
+        self.assertIn('image_path does not exist: ', operations)
+        self.assertIn('BridgeContract.Codes.PictureFailed', operations)
+        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', operations),
+                         ['layout', 'element', 'image_path', 'rect', 'card', 'created'])
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn('def add_layout_picture(', python)
+        self.assertIn("'/layout/add_picture'", python)
+        self.assertIn("'PICTURE_FAILED'", python)
+        self.assertIn('def _add_layout_picture(', python)
+
+    def test_python_client_style_and_picture_extensions(self):
+        with pb.MockProBridgeServer(maps=['Demo'], layouts=['Layout'], aprx_path='mock.aprx',
+                                    write_output=False) as mock:
+            client = pb.ProHttpBridgeClient(port=mock.port)
+            client.create_map('Demo')
+            client.add_layer('Demo', 'C:/data/dem.tif', 'DEM')
+            client.add_layer('Demo', 'C:/data/prot.shp', 'Prot')
+            stretch = client.style_layer('Demo', 'DEM', 'raster_stretch',
+                                         colors=[[0, 0, 0], [128, 128, 128], [255, 255, 255]],
+                                         min_value=0, max_value=6129, label_low='Low',
+                                         label_high='High', blend_mode='multiply')
+            self.assertEqual((stretch['style_kind'], stretch['classes']), ('raster_stretch', 1))
+            hatch = client.style_layer('Demo', 'Prot', 'polygon_hatch', hatch_rgb=[90, 90, 90],
+                                       hatch_angle_deg=30, fill_rgb=[255, 0, 0], fill_alpha=25,
+                                       label_field='NAME')
+            self.assertEqual((hatch['style_kind'], hatch['classes']), ('polygon_hatch', 1))
+            self.assertEqual(mock.layer_styles[('Demo', 'Prot')]['hatch_angle_deg'], 30.0)
+            marker = client.style_layer('Demo', 'Prot', 'point_symbol', marker_style='double_circle',
+                                        size_pt=8)
+            self.assertEqual(marker['styled'], True)
+            line = client.style_layer('Demo', 'Prot', 'line_symbol', outline_rgb=[30, 80, 160],
+                                      label_field='NAME', label_color_rgb=[20, 40, 90])
+            self.assertEqual(line['styled'], True)
+            with self.assertRaises(ValueError):
+                client.style_layer('Demo', 'Prot', 'point_symbol', marker_style='hexagram')
+            with tempfile.TemporaryDirectory() as tmp:
+                image = Path(tmp) / 'profile.png'
+                image.write_bytes(b'png')
+                picture = client.add_layout_picture('Layout', str(image), [20, 20, 160, 60],
+                                                    name='profile_AA', border_rgb=[80, 80, 80])
+                self.assertEqual(sorted(picture), ['card', 'created', 'element', 'image_path',
+                                                   'layout', 'rect'])
+                self.assertEqual((picture['element'], picture['card']), ('profile_AA', True))
+                with self.assertRaises(ValueError):
+                    client.add_layout_picture('Layout', str(image), [0, 0, 0, 10])
+                with self.assertRaises(pb.BridgeCommandError) as caught:
+                    client.add_layout_picture('Layout', str(Path(tmp) / 'missing.png'),
+                                              [0, 0, 10, 10])
+                self.assertEqual((caught.exception.code, caught.exception.http_status),
+                                 ('INVALID_REQUEST', 400))
 
     def test_assemble_academic_endpoint_contract(self):
         contract = read('BridgeContract.cs')
@@ -772,10 +907,13 @@ class AddinSourceContractTests(unittest.TestCase):
         for signature in ('public Task<object> StyleLayerAsync(JsonElement body)',
                           'public Task<object> AssembleAcademicLayoutAsync(JsonElement body)',
                           'public Task<object> SaveLayoutTemplateAsync(JsonElement body)',
-                          'public Task<object> TweakLayoutElementAsync(JsonElement body)'):
+                          'public Task<object> TweakLayoutElementAsync(JsonElement body)',
+                          'public Task<object> AddLayoutPictureAsync(JsonElement body)'):
             self.assertIn(signature, host)
         self.assertIn('BridgeContract.Codes.LayerNotFound', host)
         self.assertIn('BridgeContract.Codes.ElementNotFound', host)
+        self.assertIn('raster_stretch', host)
+        self.assertIn('polygon_hatch', host)
         self.assertIn('BridgeBody.UniqueValues(body, "unique_values")', host)
         self.assertIn('AcademicLayoutOptions.Parse(body)', host)
         self.assertIn('locator_map: map', host)
@@ -810,7 +948,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('catch (Exception)', block)
         self.assertIn('text = raw.Trim();', block)
 
-    def test_fourteen_chinese_step_names_are_built_in(self):
+    def test_fifteen_chinese_step_names_are_built_in(self):
         telemetry = read('BridgeTelemetry.cs')
         expected = {
             '/health': '检查桥接服务健康状态',
@@ -827,8 +965,9 @@ class AddinSourceContractTests(unittest.TestCase):
             '/layout/save_template': '保存 .pagx 学术布局模板',
             '/layout/assemble_multipanel': '装配多图框学术组合版面（三联/双联/多期网格）',
             '/layout/tweak_element': '微调布局元素（平移/尺寸/文本/显隐）',
+            '/layout/add_picture': '插入布局图片（剖面图/统计图嵌板）',
         }
-        self.assertEqual(len(expected), 14)
+        self.assertEqual(len(expected), 15)
         for path, label in expected.items():
             self.assertIn('case "%s": return "%s";' % (path, label), telemetry, path)
         self.assertIn('DefaultStepDesc(string path)', telemetry)
@@ -837,7 +976,7 @@ class AddinSourceContractTests(unittest.TestCase):
         telemetry = read('BridgeTelemetry.cs')
         for code in ('NoOpenProject', 'MapNotFound', 'LayerNotFound', 'LayoutNotFound',
                      'ElementNotFound', 'AuthFailed', 'StyleFailed', 'ExportFailed',
-                     'InvalidRequest', 'LayoutAssembleFailed'):
+                     'InvalidRequest', 'LayoutAssembleFailed', 'PictureFailed'):
             self.assertIn('case BridgeContract.Codes.%s:' % code, telemetry, code)
         self.assertIn('Diagnose(string? errorCode, string? message)', telemetry)
         self.assertIn('DiagnoseWarnings(IEnumerable<string>? warnings)', telemetry)
@@ -965,7 +1104,8 @@ class AddinSourceContractTests(unittest.TestCase):
         readme = read('README.md')
         for path in ['/health', '/status', '/project/ensure', '/map/create', '/map/add_layer', '/layout/create',
                      '/layout/export', '/project/save', '/arcpy/run', '/layer/style',
-                     '/layout/assemble_academic', '/layout/assemble_multipanel', '/layout/tweak_element']:
+                     '/layout/assemble_academic', '/layout/assemble_multipanel', '/layout/tweak_element',
+                     '/layout/add_picture']:
             self.assertIn(path, readme)
         for code in ('AUTH_FAILED', 'NO_OPEN_PROJECT', 'MAP_NOT_FOUND', 'LAYER_NOT_FOUND', 'LAYOUT_NOT_FOUND',
                      'UNSUPPORTED_ACTION'):
@@ -1139,7 +1279,7 @@ class AddinBuildTests(unittest.TestCase):
                                            dict(style_request, layer_name='Missing'))
             self.assertEqual((status, envelope['error']['code']), (404, 'LAYER_NOT_FOUND'))
             status, envelope = raw_request(host.port, 'POST', '/layer/style',
-                                           dict(style_request, style_kind='raster_stretch'))
+                                           dict(style_request, style_kind='raster_unknown'))
             self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
             status, envelope = raw_request(host.port, 'POST', '/layer/style',
                                            dict(style_request, breaks=[10, 5]))
@@ -1226,6 +1366,66 @@ class AddinBuildTests(unittest.TestCase):
                                            {'layout_name': 'Missing', 'element_name': 'title', 'dx_mm': 1.0})
             self.assertEqual((status, envelope['error']['code']), (404, 'LAYOUT_NOT_FOUND'))
 
+            # ---- T22 style kinds: raster_stretch / polygon_hatch / markers / line labels -------
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           {'map_name': 'Demo', 'layer_name': 'X',
+                                            'style_kind': 'raster_stretch',
+                                            'colors': [[0, 0, 0], [128, 128, 128], [255, 255, 255]],
+                                            'min_value': 0, 'max_value': 6129,
+                                            'label_low': 'Low', 'label_high': 'High',
+                                            'blend_mode': 'multiply'})
+            self.assertEqual((status, envelope['data']['style_kind'], envelope['data']['classes']),
+                             (200, 'raster_stretch', 1))
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           {'map_name': 'Demo', 'layer_name': 'X',
+                                            'style_kind': 'raster_stretch', 'colors': [[0, 0, 0]]})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           {'map_name': 'Demo', 'layer_name': 'X',
+                                            'style_kind': 'polygon_hatch',
+                                            'hatch_rgb': [90, 90, 90], 'hatch_angle_deg': 30,
+                                            'fill_rgb': [255, 0, 0], 'fill_alpha': 25})
+            self.assertEqual((status, envelope['data']['style_kind']), (200, 'polygon_hatch'))
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           {'map_name': 'Demo', 'layer_name': 'X',
+                                            'style_kind': 'point_symbol',
+                                            'marker_style': 'double_circle', 'size_pt': 8})
+            self.assertEqual((status, envelope['data']['styled']), (200, True))
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           {'map_name': 'Demo', 'layer_name': 'X',
+                                            'style_kind': 'line_symbol', 'outline_rgb': [30, 80, 160],
+                                            'label_field': 'NAME', 'label_color_rgb': [20, 40, 90]})
+            self.assertEqual((status, envelope['data']['styled']), (200, True))
+            status, envelope = raw_request(host.port, 'POST', '/layer/style',
+                                           {'map_name': 'Demo', 'layer_name': 'X',
+                                            'style_kind': 'point_symbol', 'marker_style': 'hexagram'})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
+
+            # ---- endpoint 13: /layout/add_picture ----------------------------------------------
+            image = self.tmp / 'profile.png'
+            image.write_bytes(b'\x89PNG\r\n\x1a\nmock')
+            status, envelope = raw_request(host.port, 'POST', '/layout/add_picture',
+                                           {'layout_name': 'Layout', 'image_path': str(image),
+                                            'rect': [10.0, 10.0, 100.0, 40.0],
+                                            'name': 'profile_AA', 'border_rgb': [80, 80, 80]})
+            assert_envelope(self, envelope, True)
+            picture = envelope['data']
+            self.assertEqual(sorted(picture), ['card', 'created', 'element', 'image_path',
+                                               'layout', 'rect'])
+            self.assertEqual((picture['element'], picture['card']), ('profile_AA', True))
+            status, envelope = raw_request(host.port, 'POST', '/layout/add_picture',
+                                           {'layout_name': 'Layout', 'image_path': str(image),
+                                            'rect': [0, 0, 0, 10]})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
+            status, envelope = raw_request(host.port, 'POST', '/layout/add_picture',
+                                           {'layout_name': 'Layout', 'image_path': 'missing.png',
+                                            'rect': [0, 0, 10, 10]})
+            self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
+            status, envelope = raw_request(host.port, 'POST', '/layout/add_picture',
+                                           {'layout_name': 'Missing', 'image_path': str(image),
+                                            'rect': [0, 0, 10, 10]})
+            self.assertEqual((status, envelope['error']['code']), (404, 'LAYOUT_NOT_FOUND'))
+
             # ---- telemetry seen through GET /status -----------------------------------------
             final = client.status()
             self.assertGreaterEqual(final['requests_total'], 20)
@@ -1235,7 +1435,7 @@ class AddinBuildTests(unittest.TestCase):
             self.assertEqual(sorted(newest), ['agent_name', 'diagnostic', 'elapsed_ms', 'error_code', 'method',
                                               'ok', 'path', 'status', 'step_desc', 'summary', 'timestamp'])
             # the record of this very /status call is written after the envelope is built
-            self.assertEqual((newest['method'], newest['path']), ('POST', '/layout/tweak_element'))
+            self.assertEqual((newest['method'], newest['path']), ('POST', '/layout/add_picture'))
             self.assertGreaterEqual(len(final['recent_logs']), 1)
             self.assertTrue(all(item['path'].startswith('/') for item in final['recent_logs']))
             log_text = (state / 'bridge.log').read_text(encoding='utf-8')

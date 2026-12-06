@@ -36,13 +36,21 @@ namespace GeoCartoBridge
             "/project/ensure", "/map/create", "/map/add_layer", "/layout/create", "/layout/export",
             "/project/save", "/arcpy/run", "/layer/style", "/layout/assemble_academic",
             "/layout/save_template", "/layout/assemble_multipanel", "/layout/tweak_element",
+            "/layout/add_picture",
         };
 
         /// <summary>The style kinds accepted by POST /layer/style.</summary>
         public static readonly string[] StyleKinds =
         {
-            "raster_classify", "raster_unique", "polygon_outline",
-            "polygon_unique", "polygon_graduated", "point_symbol", "line_symbol",
+            "raster_classify", "raster_unique", "raster_stretch", "polygon_outline",
+            "polygon_unique", "polygon_graduated", "polygon_hatch", "point_symbol", "line_symbol",
+        };
+
+        /// <summary>The native marker shapes accepted by POST /layer/style (point_symbol).</summary>
+        public static readonly string[] MarkerStyles =
+        {
+            "circle", "double_circle", "square", "triangle", "diamond", "star",
+            "cross", "plus", "city_seat",
         };
 
         /// <summary>The layer insertion positions accepted by POST /map/add_layer.</summary>
@@ -77,6 +85,7 @@ namespace GeoCartoBridge
             public const string LayerCreateFailed = "LAYER_CREATE_FAILED";
             public const string StyleFailed = "STYLE_FAILED";
             public const string LayoutAssembleFailed = "LAYOUT_ASSEMBLE_FAILED";
+            public const string PictureFailed = "PICTURE_FAILED";
             public const string GpFailed = "GP_FAILED";
             public const string ProjectFailed = "PROJECT_FAILED";
             public const string InternalError = "INTERNAL_ERROR";
@@ -362,6 +371,22 @@ namespace GeoCartoBridge
             if (colors.Count != expectedCount)
             {
                 throw InvalidField(key, "must hold " + expectedCount + " [r, g, b] triples");
+            }
+            return colors;
+        }
+
+        /// <summary>``[[r, g, b], ...]`` with an arbitrary count of at least <paramref name="minimumCount"/>.</summary>
+        public static List<int[]> RgbArrayAtLeast(JsonElement body, string key, int minimumCount)
+        {
+            var element = OptionalArray(body, key, true);
+            var colors = new List<int[]>();
+            foreach (var item in element!.Value.EnumerateArray())
+            {
+                colors.Add(ReadRgb(item, key));
+            }
+            if (colors.Count < minimumCount)
+            {
+                throw InvalidField(key, "must hold at least " + minimumCount + " [r, g, b] triples");
             }
             return colors;
         }

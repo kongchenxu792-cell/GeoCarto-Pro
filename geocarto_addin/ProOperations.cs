@@ -635,17 +635,28 @@ namespace GeoCartoBridge
             string? labelField = null;
             var labelFont = "SimSun";
             var labelSizePt = 9.5;
+            var labelColorRgb = new[] { 18, 18, 18 };
             var markerStyle = "circle";
             var sizePt = 7.0;
             List<double>? dashPattern = null;
             List<double>? lineWidths = null;
+            var hatchRgb = new[] { 90, 90, 90 };
+            var hatchAngle = 45.0;
+            var hatchSeparationPt = 4.5;
+            var hatchWidthPt = 0.8;
+            double? stretchMin = null;
+            double? stretchMax = null;
+            string? stretchLabelLow = null;
+            string? stretchLabelHigh = null;
             var classes = 1;
 
             // Optional shared vector labeling / outline controls
-            if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated" or "point_symbol" or "line_symbol")
+            if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated"
+                or "polygon_hatch" or "point_symbol" or "line_symbol")
             {
                 outline = BridgeBody.Rgb(body, "outline_rgb", new[] { 25, 25, 25 });
-                outlineWidth = BridgeBody.PositiveNumber(body, "outline_width_pt", styleKind == "polygon_unique" || styleKind == "polygon_graduated" ? 0.5 : 1.2);
+                outlineWidth = BridgeBody.PositiveNumber(body, "outline_width_pt",
+                    styleKind is "polygon_unique" or "polygon_graduated" ? 0.5 : 1.2);
                 if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("fill_rgb", out var fillProp)
                     && fillProp.ValueKind != JsonValueKind.Null)
                 {
@@ -665,6 +676,7 @@ namespace GeoCartoBridge
                     labelFont = labelFontRaw!.Trim();
                 }
                 labelSizePt = BridgeBody.PositiveNumber(body, "label_size_pt", 9.5);
+                labelColorRgb = BridgeBody.Rgb(body, "label_color_rgb", new[] { 18, 18, 18 });
             }
 
             switch (styleKind)
@@ -693,6 +705,27 @@ namespace GeoCartoBridge
                     uniqueValues = BridgeBody.UniqueValues(body, "unique_values");
                     classes = uniqueValues.Count;
                     break;
+                case "raster_stretch":
+                    colors = BridgeBody.RgbArrayAtLeast(body, "colors", 2);
+                    stretchMin = BridgeBody.OptionalNumber(body, "min_value");
+                    stretchMax = BridgeBody.OptionalNumber(body, "max_value");
+                    if (stretchMin.HasValue != stretchMax.HasValue)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "min_value and max_value must be provided together");
+                    }
+                    if (stretchMin.HasValue && stretchMax.HasValue && !(stretchMax.Value > stretchMin.Value))
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "max_value must be greater than min_value");
+                    }
+                    var lowRaw = BridgeBody.OptionalText(body, "label_low");
+                    var highRaw = BridgeBody.OptionalText(body, "label_high");
+                    stretchLabelLow = string.IsNullOrWhiteSpace(lowRaw) ? null : lowRaw!.Trim();
+                    stretchLabelHigh = string.IsNullOrWhiteSpace(highRaw) ? null : highRaw!.Trim();
+                    resampling ??= "bilinear";
+                    classes = 1;
+                    break;
                 case "polygon_unique":
                     field = BridgeBody.RequiredText(body, "field");
                     uniqueValues = BridgeBody.UniqueValues(body, "unique_values");
@@ -719,8 +752,27 @@ namespace GeoCartoBridge
                     labels ??= DefaultLabels(breaks);
                     classes = breaks.Count - 1;
                     break;
+                case "polygon_hatch":
+                    outlineWidth = BridgeBody.PositiveNumber(body, "outline_width_pt", 1.0);
+                    hatchRgb = BridgeBody.Rgb(body, "hatch_rgb", outline);
+                    hatchAngle = BridgeBody.Number(body, "hatch_angle_deg", 45.0);
+                    hatchSeparationPt = BridgeBody.PositiveNumber(body, "hatch_separation_pt", 4.5);
+                    hatchWidthPt = BridgeBody.PositiveNumber(body, "hatch_width_pt", 0.8);
+                    fillAlpha = BridgeBody.Number(body, "fill_alpha", 0.0);
+                    if (fillAlpha < 0.0 || fillAlpha > 100.0)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "fill_alpha must be a number in 0..100");
+                    }
+                    classes = 1;
+                    break;
                 case "point_symbol":
                     markerStyle = (BridgeBody.OptionalText(body, "marker_style") ?? "circle").Trim().ToLowerInvariant();
+                    if (Array.IndexOf(BridgeContract.MarkerStyles, markerStyle) < 0)
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "marker_style must be one of " + string.Join(", ", BridgeContract.MarkerStyles));
+                    }
                     sizePt = BridgeBody.PositiveNumber(body, "size_pt", 7.0);
                     field = BridgeBody.OptionalText(body, "field");
                     if (!string.IsNullOrWhiteSpace(field))
@@ -760,10 +812,19 @@ namespace GeoCartoBridge
             var payloadLabelField = labelField;
             var payloadLabelFont = labelFont;
             var payloadLabelSize = labelSizePt;
+            var payloadLabelColor = labelColorRgb;
             var payloadMarkerStyle = markerStyle;
             var payloadSizePt = sizePt;
             var payloadDash = dashPattern;
             var payloadLineWidths = lineWidths;
+            var payloadHatchRgb = hatchRgb;
+            var payloadHatchAngle = hatchAngle;
+            var payloadHatchSeparation = hatchSeparationPt;
+            var payloadHatchWidth = hatchWidthPt;
+            var payloadStretchMin = stretchMin;
+            var payloadStretchMax = stretchMax;
+            var payloadStretchLow = stretchLabelLow;
+            var payloadStretchHigh = stretchLabelHigh;
             var payloadClasses = classes;
             return QueuedTask.Run<object>(() =>
             {
@@ -780,8 +841,11 @@ namespace GeoCartoBridge
                 {
                     ApplyLayerStyle(layer, styleKind, payloadField, payloadBreaks, payloadLabels, payloadColors,
                                     payloadUnique, payloadOutline, payloadWidth, payloadFill, payloadFillAlpha,
-                                    payloadLabelField, payloadLabelFont, payloadLabelSize, payloadMarkerStyle,
-                                    payloadSizePt, payloadDash, payloadLineWidths, transparency, resampling, blendMode);
+                                    payloadLabelField, payloadLabelFont, payloadLabelSize, payloadLabelColor,
+                                    payloadMarkerStyle, payloadSizePt, payloadDash, payloadLineWidths,
+                                    payloadHatchRgb, payloadHatchAngle, payloadHatchSeparation, payloadHatchWidth,
+                                    payloadStretchMin, payloadStretchMax, payloadStretchLow, payloadStretchHigh,
+                                    transparency, resampling, blendMode);
                 }
                 catch (BridgeException)
                 {
@@ -1135,17 +1199,134 @@ namespace GeoCartoBridge
             });
         }
 
+        // -------------------------------------------------------------- layout/add_picture ----
+        /// <summary>
+        /// Insert a local PNG/JPG/BMP/TIFF (elevation profile, statistics inset) into a live layout,
+        /// optionally behind a white card with a thin border.  Runs on the MCT; an existing element
+        /// with the same name is replaced so agent retries stay idempotent.
+        /// </summary>
+        public Task<object> AddLayoutPictureAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            var imageText = BridgeBody.RequiredText(body, "image_path");
+            var imagePath = Path.GetFullPath(imageText.Trim());
+            var rect = BridgeBody.Rect(body, "rect", Array.Empty<double>());
+            if (rect.Length != 4)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "rect must be [x_mm, y_mm, width_mm, height_mm]");
+            }
+            var nameRaw = BridgeBody.OptionalText(body, "name");
+            var elementName = string.IsNullOrWhiteSpace(nameRaw) ? "picture" : nameRaw!.Trim();
+            var extension = Path.GetExtension(imagePath).ToLowerInvariant();
+            if (extension != ".png" && extension != ".jpg" && extension != ".jpeg"
+                && extension != ".bmp" && extension != ".tif" && extension != ".tiff")
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "image_path must be a PNG, JPG, BMP or TIFF file");
+            }
+            if (!File.Exists(imagePath))
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "image_path does not exist: " + imagePath);
+            }
+            var hasCard = HasProperty(body, "border_rgb") || HasProperty(body, "border_width_pt")
+                          || HasProperty(body, "background_rgb");
+            var borderRgb = BridgeBody.Rgb(body, "border_rgb", new[] { 90, 90, 90 });
+            var borderWidth = BridgeBody.PositiveNumber(body, "border_width_pt", 0.8);
+            var backgroundRgb = BridgeBody.Rgb(body, "background_rgb", new[] { 255, 255, 255 });
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var item = project.GetItems<LayoutProjectItem>().FirstOrDefault(i => i.Name == layoutName);
+                if (item == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + layoutName + "' does not exist");
+                }
+                var layout = item.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + layoutName + "' could not be opened");
+                }
+                try
+                {
+                    var existing = layout.FindElement(elementName);
+                    if (existing != null)
+                    {
+                        layout.DeleteElement(existing);
+                    }
+                    var cardName = elementName + "_background";
+                    var existingCard = layout.FindElement(cardName);
+                    if (existingCard != null)
+                    {
+                        layout.DeleteElement(existingCard);
+                    }
+                    var envelope = EnvelopeBuilderEx.CreateEnvelope(rect[0], rect[1],
+                                                                    rect[0] + rect[2], rect[1] + rect[3]);
+                    if (hasCard)
+                    {
+                        // The card is slightly larger than the picture so its border stays visible.
+                        const double cardPaddingMm = 1.5;
+                        var cardEnvelope = EnvelopeBuilderEx.CreateEnvelope(
+                            rect[0] - cardPaddingMm, rect[1] - cardPaddingMm,
+                            rect[0] + rect[2] + cardPaddingMm, rect[1] + rect[3] + cardPaddingMm);
+                        var cardSymbol = new CIMPolygonSymbol
+                        {
+                            SymbolLayers = new CIMSymbolLayer[]
+                            {
+                                new CIMSolidFill { Color = RgbColor(backgroundRgb), Enable = true },
+                                new CIMSolidStroke { Color = RgbColor(borderRgb), Width = borderWidth, Enable = true },
+                            },
+                        };
+                        ElementFactory.Instance.CreateGraphicElement(layout, cardEnvelope, cardSymbol, cardName);
+                    }
+                    ElementFactory.Instance.CreatePictureGraphicElement(layout, envelope, imagePath,
+                                                                       elementName, false);
+                }
+                catch (BridgeException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.PictureFailed,
+                                              "The layout picture could not be inserted: " + ex.Message);
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["element"] = elementName,
+                    ["image_path"] = imagePath,
+                    ["rect"] = rect,
+                    ["card"] = hasCard,
+                    ["created"] = true,
+                };
+            });
+        }
+
+        private static bool HasProperty(JsonElement body, string key)
+        {
+            return body.ValueKind == JsonValueKind.Object && body.TryGetProperty(key, out var value)
+                   && value.ValueKind != JsonValueKind.Null;
+        }
+
         // ------------------------------------------------------------------ style helpers ----
         private static void ApplyLayerStyle(Layer layer, string styleKind, string? field, List<double>? breaks,
                                             List<string>? labels, List<int[]>? colors,
                                             List<BridgeBody.UniqueValueEntry>? uniqueValues, int[] outline,
                                             double outlineWidth, int[]? fillRgb, double fillAlpha,
                                             string? labelField, string labelFont, double labelSizePt,
-                                            string markerStyle, double sizePt, List<double>? dashPattern,
-                                            List<double>? lineWidths, double transparency, string? resampling,
-                                            string? blendMode)
+                                            int[] labelColorRgb, string markerStyle, double sizePt,
+                                            List<double>? dashPattern, List<double>? lineWidths,
+                                            int[] hatchRgb, double hatchAngle, double hatchSeparationPt,
+                                            double hatchWidthPt, double? stretchMin, double? stretchMax,
+                                            string? stretchLabelLow, string? stretchLabelHigh,
+                                            double transparency, string? resampling, string? blendMode)
         {
-            if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated" or "point_symbol" or "line_symbol")
+            if (styleKind is "polygon_outline" or "polygon_unique" or "polygon_graduated"
+                or "polygon_hatch" or "point_symbol" or "line_symbol")
             {
                 if (layer is not FeatureLayer)
                 {
@@ -1208,6 +1389,19 @@ namespace GeoCartoBridge
                         MinimumBreak = breaks![0],
                         ShowInAscendingOrder = true,
                         Breaks = cbClasses,
+                    };
+                }
+                else if (styleKind == "polygon_hatch")
+                {
+                    var hatchFillColor = fillRgb != null
+                        ? RgbColor(fillRgb, fillAlpha)
+                        : new CIMRGBColor { Values = new[] { 0.0, 0.0, 0.0, 0.0 } };
+                    var hatchSymbol = BuildHatchPolygonSymbol(hatchFillColor, hatchRgb, outline, outlineWidth,
+                                                              hatchAngle, hatchSeparationPt, hatchWidthPt);
+                    definition.Renderer = new CIMSimpleRenderer
+                    {
+                        Symbol = hatchSymbol.MakeSymbolReference(),
+                        Label = layer.Name,
                     };
                 }
                 else if (styleKind == "point_symbol")
@@ -1279,7 +1473,13 @@ namespace GeoCartoBridge
                 }
                 if (!string.IsNullOrWhiteSpace(labelField))
                 {
-                    ApplyVectorLabels(definition, labelField!, labelFont, labelSizePt, styleKind == "point_symbol");
+                    var featureType = styleKind switch
+                    {
+                        "point_symbol" => LabelFeatureType.Point,
+                        "line_symbol" => LabelFeatureType.Line,
+                        _ => LabelFeatureType.Polygon,
+                    };
+                    ApplyVectorLabels(definition, labelField!, labelFont, labelSizePt, featureType, labelColorRgb);
                 }
                 layer.SetDefinition(definition);
                 return;
@@ -1315,6 +1515,55 @@ namespace GeoCartoBridge
                     ClassBreaks = classBreaks,
                     ShowInAscendingOrder = true,
                 };
+            }
+            else if (styleKind == "raster_stretch")
+            {
+                var segments = new CIMColorRamp[colors!.Count - 1];
+                for (var index = 0; index < segments.Length; index++)
+                {
+                    segments[index] = new CIMLinearContinuousColorRamp
+                    {
+                        FromColor = RgbColor(colors[index]),
+                        ToColor = RgbColor(colors[index + 1]),
+                    };
+                }
+                var stretch = new CIMRasterStretchColorizer
+                {
+                    ColorRamp = new CIMMultipartColorRamp
+                    {
+                        ColorRamps = segments,
+                        Weights = Enumerable.Repeat(1.0, segments.Length).ToArray(),
+                    },
+                    StretchType = stretchMin.HasValue || stretchMax.HasValue
+                        ? RasterStretchType.Custom
+                        : RasterStretchType.MinimumMaximum,
+                    UseCustomStretchMinMax = stretchMin.HasValue || stretchMax.HasValue,
+                    CustomStretchMin = stretchMin ?? 0.0,
+                    CustomStretchMax = stretchMax ?? 0.0,
+                    UseAdvancedLabeling = stretchLabelLow != null || stretchLabelHigh != null,
+                };
+                if (stretchLabelLow != null || stretchLabelHigh != null)
+                {
+                    var stretchClasses = new List<CIMRasterStretchClass>();
+                    if (stretchLabelLow != null)
+                    {
+                        stretchClasses.Add(new CIMRasterStretchClass
+                        {
+                            Value = stretchMin ?? 0.0,
+                            Label = stretchLabelLow,
+                        });
+                    }
+                    if (stretchLabelHigh != null)
+                    {
+                        stretchClasses.Add(new CIMRasterStretchClass
+                        {
+                            Value = stretchMax ?? 0.0,
+                            Label = stretchLabelHigh,
+                        });
+                    }
+                    stretch.StretchClasses = stretchClasses.ToArray();
+                }
+                colorizer = stretch;
             }
             else
             {
@@ -1384,6 +1633,34 @@ namespace GeoCartoBridge
             };
         }
 
+        private static CIMPolygonSymbol BuildHatchPolygonSymbol(CIMColor fillColor, int[] hatchRgb, int[] outline,
+                                                                double outlineWidth, double angleDeg,
+                                                                double separationPt, double hatchWidthPt)
+        {
+            var hatchLine = new CIMLineSymbol
+            {
+                SymbolLayers = new CIMSymbolLayer[]
+                {
+                    new CIMSolidStroke { Color = RgbColor(hatchRgb), Width = hatchWidthPt, Enable = true },
+                },
+            };
+            return new CIMPolygonSymbol
+            {
+                SymbolLayers = new CIMSymbolLayer[]
+                {
+                    new CIMSolidFill { Color = fillColor, Enable = true },
+                    new CIMHatchFill
+                    {
+                        LineSymbol = hatchLine,
+                        Rotation = angleDeg,
+                        Separation = separationPt,
+                        Enable = true,
+                    },
+                    new CIMSolidStroke { Color = RgbColor(outline), Width = outlineWidth, Enable = true },
+                },
+            };
+        }
+
         private static CIMLineSymbol BuildLineSymbol(int[] rgb, double widthPt, List<double>? dashPattern)
         {
             var stroke = new CIMSolidStroke { Color = RgbColor(rgb), Width = widthPt, Enable = true };
@@ -1399,9 +1676,9 @@ namespace GeoCartoBridge
 
         private static CIMPointSymbol BuildPointSymbol(string markerStyle, int[] fillRgb, int[] outlineRgb, double sizePt)
         {
-            if (markerStyle == "city_seat")
+            if (markerStyle is "city_seat" or "double_circle")
             {
-                // Double-ring city seat symbol: white outer halo ring + dark stroke + crimson/dark inner dot
+                // Double-ring symbol: white outer halo + dark ring + coloured inner dot.
                 var outer = SymbolFactory.Instance.ConstructPointSymbol(RgbColor(new[] { 255, 255, 255 }), sizePt + 3.0, SimpleMarkerStyle.Circle);
                 var ring = SymbolFactory.Instance.ConstructPointSymbol(RgbColor(outlineRgb), sizePt + 1.8, SimpleMarkerStyle.Circle);
                 var inner = SymbolFactory.Instance.ConstructPointSymbol(RgbColor(fillRgb), Math.Max(2.5, sizePt * 0.55), SimpleMarkerStyle.Circle);
@@ -1417,13 +1694,15 @@ namespace GeoCartoBridge
                 "triangle" => SimpleMarkerStyle.Triangle,
                 "diamond" => SimpleMarkerStyle.Diamond,
                 "star" => SimpleMarkerStyle.Star,
+                "cross" => SimpleMarkerStyle.X,
+                "plus" => SimpleMarkerStyle.Cross,
                 _ => SimpleMarkerStyle.Circle,
             };
             return SymbolFactory.Instance.ConstructPointSymbol(RgbColor(fillRgb), sizePt, simpleStyle);
         }
 
         private static void ApplyVectorLabels(CIMFeatureLayer definition, string labelField, string labelFont,
-                                              double labelSizePt, bool isPoint)
+                                              double labelSizePt, LabelFeatureType featureType, int[] labelColorRgb)
         {
             var escaped = labelField.Replace("\\", "\\\\").Replace("\"", "\\\"");
             var haloSymbol = new CIMPolygonSymbol
@@ -1434,10 +1713,25 @@ namespace GeoCartoBridge
                 },
             };
             var textSymbol = SymbolFactory.Instance.ConstructTextSymbol(
-                new CIMRGBColor { Values = new[] { 18.0, 18.0, 18.0, 100.0 } },
-                labelSizePt, labelFont, "Regular");
+                RgbColor(labelColorRgb), labelSizePt, labelFont, "Regular");
             textSymbol.HaloSize = 1.6;
             textSymbol.HaloSymbol = haloSymbol;
+            var standard = new CIMStandardLabelPlacementProperties { FeatureType = featureType };
+            if (featureType == LabelFeatureType.Polygon)
+            {
+                standard.PolygonPlacementMethod = StandardPolygonPlacementMethod.AlwaysHorizontal;
+            }
+            var maplex = new CIMMaplexLabelPlacementProperties { FeatureType = featureType };
+            if (featureType == LabelFeatureType.Polygon)
+            {
+                maplex.PolygonPlacementMethod = MaplexPolygonPlacementMethod.HorizontalInPolygon;
+            }
+            else if (featureType == LabelFeatureType.Line)
+            {
+                // Rivers follow the channel: curved, aligned to the line direction.
+                maplex.LinePlacementMethod = MaplexLinePlacementMethod.CenteredCurvedOnLine;
+                maplex.AlignLabelToLineDirection = true;
+            }
             var labelClass = new CIMLabelClass
             {
                 Name = "Default",
@@ -1445,16 +1739,8 @@ namespace GeoCartoBridge
                 ExpressionEngine = LabelExpressionEngine.Arcade,
                 Expression = "$feature[\"" + escaped + "\"]",
                 TextSymbol = textSymbol.MakeSymbolReference(),
-                StandardLabelPlacementProperties = new CIMStandardLabelPlacementProperties
-                {
-                    FeatureType = isPoint ? LabelFeatureType.Point : LabelFeatureType.Polygon,
-                    PolygonPlacementMethod = StandardPolygonPlacementMethod.AlwaysHorizontal,
-                },
-                MaplexLabelPlacementProperties = new CIMMaplexLabelPlacementProperties
-                {
-                    FeatureType = isPoint ? LabelFeatureType.Point : LabelFeatureType.Polygon,
-                    PolygonPlacementMethod = MaplexPolygonPlacementMethod.HorizontalInPolygon,
-                },
+                StandardLabelPlacementProperties = standard,
+                MaplexLabelPlacementProperties = maplex,
             };
             definition.LabelClasses = new[] { labelClass };
             definition.LabelVisibility = true;
