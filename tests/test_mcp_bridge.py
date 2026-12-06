@@ -786,9 +786,9 @@ class MCPProtocolTests(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(rpc(self.server, 'ping')['result'], {})
 
-    def test_tools_list_contains_nineteen_tools(self):
+    def test_tools_list_contains_twenty_tools(self):
         tools = rpc(self.server, 'tools/list')['result']['tools']
-        self.assertEqual(len(tools), 19)
+        self.assertEqual(len(tools), 20)
         self.assertEqual([tool['name'] for tool in tools], [
             'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
             'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
@@ -796,7 +796,7 @@ class MCPProtocolTests(unittest.TestCase):
             'analyze_water_context', 'plan_multipanel_layout', 'get_spatial_stats_symbology',
             'discover_local_data', 'fetch_admin_boundary',
             'analyze_spatiotemporal_evolution', 'pro_tweak_layout_element',
-            'generate_terrain_profile',
+            'generate_terrain_profile', 'pro_add_layout_picture',
         ])
 
     def test_tools_list_schemas(self):
@@ -1271,9 +1271,27 @@ class MCPToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
-        self.assertEqual(len(lines[1]['result']['tools']), 19)
+        self.assertEqual(len(lines[1]['result']['tools']), 20)
         payload = json.loads(lines[2]['result']['content'][0]['text'])
         self.assertEqual(payload['scene_type'], 'coastal_ocean')
+
+    def test_pro_add_layout_picture_tool(self):
+        img_path = Path(self.tempdir.name) / 'profile_inset.png'
+        img_path.write_bytes(b'\x89PNG\r\n\x1a\nfake')
+        payload = tool_payload(self, tool_call(self.server, 'pro_add_layout_picture', {
+            'layout_name': 'L',
+            'image_path': str(img_path),
+            'rect': [280.0, 210.0, 100.0, 36.0],
+            'name': 'profile_aa',
+            'border_rgb': [120, 120, 120],
+            'border_width_pt': 0.8,
+            'background_rgb': [255, 255, 255],
+        }))
+        self.assertTrue(payload['created'])
+        self.assertEqual(payload['layout'], 'L')
+        self.assertEqual(payload['element'], 'profile_aa')
+        self.assertTrue(payload['card'])
+        self.assertEqual(payload['rect'], [280.0, 210.0, 100.0, 36.0])
 
     def test_pro_tweak_layout_element_tool(self):
         self.bridge.create_map('M_tweak')

@@ -238,7 +238,7 @@ class CompatibilityTests(unittest.TestCase):
         responses = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["version"], project_version())
-        self.assertEqual(len(responses[1]["result"]["tools"]), 19)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 20)
 
 
 class SetupHelperTests(unittest.TestCase):

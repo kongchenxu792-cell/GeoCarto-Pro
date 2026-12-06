@@ -1,6 +1,6 @@
 """Pure-standard-library MCP JSON-RPC 2.0 server for the original GeoCarto tools.
 
-The server exposes nineteen tools that directly call the modules already merged in this repository:
+The server exposes twenty tools that directly call the modules already merged in this repository:
 T01 ``classify_engine``, T04 ``cartography_presets`` / ``map_qa_checker``, T03
 ``cloud_data_engine``, the localhost ``pro_http_bridge`` client, the T09 renderer, the T14
 original academic template library, T17 ``admin_boundary_engine``, T21
@@ -641,6 +641,26 @@ class GeoCartoMCPServer:
             tp_schema['inputSchema'],
             self._tool_generate_terrain_profile,
         )
+        self.register_tool(
+            'pro_add_layout_picture',
+            'Embed a local PNG/JPG/BMP/TIFF figure (such as a terrain elevation profile A-A\', '
+            'statistical chart, or institutional emblem) into a live ArcGIS Pro layout at exact '
+            'millimetre coordinates (POST /layout/add_picture), with optional framed white card.',
+            _tool_schema({
+                'layout_name': {'type': 'string', 'minLength': 1},
+                'image_path': {'type': 'string', 'minLength': 1,
+                               'description': 'Path to a local PNG, JPG, BMP, or TIFF image.'},
+                'rect': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4,
+                         'description': '[x_mm, y_mm, width_mm, height_mm] on the layout page.'},
+                'name': {'type': 'string', 'minLength': 1, 'default': 'picture'},
+                'border_rgb': {'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': 255},
+                               'minItems': 3, 'maxItems': 3},
+                'border_width_pt': {'type': 'number', 'exclusiveMinimum': 0},
+                'background_rgb': {'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': 255},
+                                   'minItems': 3, 'maxItems': 3},
+            }, ['layout_name', 'image_path', 'rect']),
+            self._tool_pro_add_layout_picture,
+        )
 
     # --- tool implementations ----------------------------------------------------------------
     @staticmethod
@@ -930,6 +950,19 @@ class GeoCartoMCPServer:
             fill_rgb=arguments.get('fill_rgb'),
             line_rgb=arguments.get('line_rgb'),
             nodata_value=arguments.get('nodata_value'),
+        ))
+
+    def _tool_pro_add_layout_picture(self, arguments):
+        if self.bridge is None:
+            raise MCPToolError('No ProHttpBridgeClient was injected into this MCP server')
+        return _json_safe(self.bridge.add_layout_picture(
+            arguments['layout_name'],
+            arguments['image_path'],
+            arguments['rect'],
+            name=arguments.get('name', 'picture'),
+            border_rgb=arguments.get('border_rgb'),
+            border_width_pt=arguments.get('border_width_pt'),
+            background_rgb=arguments.get('background_rgb'),
         ))
 
     # --- tool invocation ---------------------------------------------------------------------
