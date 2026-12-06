@@ -585,7 +585,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('LabelFeatureType.Line', operations)
         self.assertIn('MaplexLinePlacementMethod.CenteredCurvedOnLine', operations)
         self.assertIn('AlignLabelToLineDirection = true', operations)
-        self.assertIn('textSymbol.HaloSize = 1.6', operations)
+        self.assertIn('textSymbol.HaloSize = 0.9', operations)
         self.assertIn('BridgeBody.Rgb(body, "label_color_rgb", new[] { 18, 18, 18 })', block)
 
     def test_add_picture_endpoint_contract(self):

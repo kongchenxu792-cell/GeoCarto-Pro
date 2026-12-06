@@ -1481,6 +1481,13 @@ namespace GeoCartoBridge
                     };
                     ApplyVectorLabels(definition, labelField!, labelFont, labelSizePt, featureType, labelColorRgb);
                 }
+                else
+                {
+                    // Re-styling without label_field must turn the previous run's labels off instead of
+                    // leaving stale station / sample-point annotations on the map.
+                    definition.LabelClasses = null;
+                    definition.LabelVisibility = false;
+                }
                 layer.SetDefinition(definition);
                 return;
             }
@@ -1714,7 +1721,7 @@ namespace GeoCartoBridge
             };
             var textSymbol = SymbolFactory.Instance.ConstructTextSymbol(
                 RgbColor(labelColorRgb), labelSizePt, labelFont, "Regular");
-            textSymbol.HaloSize = 1.6;
+            textSymbol.HaloSize = 0.9;
             textSymbol.HaloSymbol = haloSymbol;
             var standard = new CIMStandardLabelPlacementProperties { FeatureType = featureType };
             if (featureType == LabelFeatureType.Polygon)
