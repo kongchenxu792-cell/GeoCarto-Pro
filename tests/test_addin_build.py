@@ -688,6 +688,18 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn("('legend_heading', legend_heading)", python)
         self.assertIn("'legend_exclude_layers': legend_exclude_layers", python)
 
+    def test_multipanel_guardrails_and_credits_suppression_contract(self):
+        multipanel = read('MultipanelLayoutBuilder.cs')
+        academic = read('AcademicLayoutBuilder.cs')
+        for token in ('ResolveNeatlineAgainstTitle', 'EnsurePanelRowGaps',
+                      'ResolveGraticuleEdges', 'RowHeadingClearanceMm',
+                      'if (aff != null && aff.Length == 0) continue;',
+                      'AcademicLayoutBuilder.SuppressServiceLayerCredits(layout, pageW, result)'):
+            self.assertIn(token, multipanel, token)
+        for token in ('SuppressServiceLayerCredits', 'serviceLayerCredits',
+                      '"service_layer_credits"'):
+            self.assertIn(token, academic, token)
+
     def test_legend_columns_and_graticule_clearance_contract(self):
         academic = read('AcademicLayoutBuilder.cs')
         for token in ('legend_columns', 'LegendColumns', 'legendRect[2] / legendRect[3] >= 1.8',

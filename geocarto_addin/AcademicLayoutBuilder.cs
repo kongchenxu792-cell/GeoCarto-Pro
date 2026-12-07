@@ -557,7 +557,29 @@ namespace GeoCartoBridge
                 });
             }
 
+            SuppressServiceLayerCredits(layout, layout.GetPage().Width, result);
             return result;
+        }
+
+        /// <summary>
+        /// Redirects ArcGIS Pro's per-MapFrame Esri "Service Layer Credits" watermark to a single
+        /// off-page dynamic text element so multi-panel and academic basemaps stay publication-clean
+        /// (credits are already consolidated into <c>source_note</c> / <c>crs_note</c>).
+        /// </summary>
+        internal static void SuppressServiceLayerCredits(Layout layout, double pageW, AcademicLayoutResult result)
+        {
+            Guarded(result, "service_layer_credits", () =>
+            {
+                const string creditsTag =
+                    "<dyn type=\"layout\" property=\"serviceLayerCredits\" separator=\"\\n\" "
+                    + "showLayerNames=\"False\" layerNameSeparator=\": \"/>";
+                var transparent = new CIMRGBColor { Values = new[] { 255.0, 255.0, 255.0, 0.0 } };
+                var sym = SymbolFactory.Instance.ConstructTextSymbol(transparent, 1.0, "Arial", "Regular");
+                var pt = MapPointBuilderEx.CreateMapPoint(new Coordinate2D(pageW + 25.0, -25.0));
+                ElementFactory.Instance.CreateTextGraphicElement(
+                    layout, TextType.PointText, pt, sym, creditsTag, "service_layer_credits");
+                result.Created.Add("service_layer_credits");
+            });
         }
 
         // ------------------------------------------------------------------ helpers ----------

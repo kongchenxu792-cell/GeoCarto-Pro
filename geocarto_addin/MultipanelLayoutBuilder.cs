@@ -307,6 +307,8 @@ namespace GeoCartoBridge
         private static readonly int[] Ink = { 25, 25, 25 };
         /// <summary>Minimum gap between a bottom legend's top edge and the frame's graticule labels.</summary>
         private const double LegendFrameClearanceMm = 6.0;
+        /// <summary>Minimum vertical gap between stacked panel rows so headings never sit on the upper frame border.</summary>
+        private const double RowHeadingClearanceMm = 10.5;
 
         public static AcademicLayoutResult Assemble(Layout layout, Dictionary<string, Map> maps,
                                                     MultipanelLayoutOptions options)
@@ -315,18 +317,27 @@ namespace GeoCartoBridge
             var pageW = layout.GetPage().Width;
             var pageH = layout.GetPage().Height;
 
-            if (options.DoubleNeatline && options.OuterNeatlineRect != null)
+            var gridPanels = options.Panels.Where(p => !p.IsInset).ToList();
+            var effectiveRects = EnsurePanelRowGaps(options.Panels, gridPanels);
+            var effectiveEdges = ResolveGraticuleEdges(options.Panels, gridPanels, effectiveRects);
+
+            var titleY = pageH - 10.0;
+            var neatlineRect = options.DoubleNeatline && options.OuterNeatlineRect != null
+                ? ResolveNeatlineAgainstTitle(options.OuterNeatlineRect, options.Title, options.TitlePt,
+                                              pageH, options.Panels, effectiveRects, ref titleY)
+                : null;
+
+            if (neatlineRect != null)
             {
-                var r = options.OuterNeatlineRect;
                 Guarded(result, "neatline_outer", () =>
                 {
-                    var outer = new[] { r[0] - 1.8, r[1] - 1.8, r[2] + 3.6, r[3] + 3.6 };
+                    var outer = new[] { neatlineRect[0] - 1.8, neatlineRect[1] - 1.8, neatlineRect[2] + 3.6, neatlineRect[3] + 3.6 };
                     ElementFactory.Instance.CreateGraphicElement(layout, Rect(outer), OutlineSymbol(1.2), "neatline_outer");
                     result.Created.Add("neatline_outer");
                 });
                 Guarded(result, "neatline_inner", () =>
                 {
-                    ElementFactory.Instance.CreateGraphicElement(layout, Rect(r), OutlineSymbol(0.45), "neatline_inner");
+                    ElementFactory.Instance.CreateGraphicElement(layout, Rect(neatlineRect), OutlineSymbol(0.45), "neatline_inner");
                     result.Created.Add("neatline_inner");
                 });
             }
@@ -335,7 +346,7 @@ namespace GeoCartoBridge
             {
                 Guarded(result, "title", () =>
                 {
-                    AddText(layout, "title", options.Title!, pageW / 2.0, pageH - 10.0, options.TitlePt,
+                    AddText(layout, "title", options.Title!, pageW / 2.0, titleY, options.TitlePt,
                             bold: true, options.TitleFont, HorizontalAlignment.Center);
                     result.Created.Add("title");
                 });
@@ -349,11 +360,15 @@ namespace GeoCartoBridge
                     result.Warnings.Add(panel.Name + ": map '" + panel.MapName + "' does not exist");
                     continue;
                 }
+                var panelRect = effectiveRects[panel.Name];
+                var panelEdges = effectiveEdges.TryGetValue(panel.Name, out var resolvedEdges)
+                    ? resolvedEdges
+                    : panel.GraticuleEdges;
                 if (panel.IsInset)
                 {
                     Guarded(result, panel.Name + "_bg", () =>
                     {
-                        ElementFactory.Instance.CreateGraphicElement(layout, Rect(panel.Rect), WhiteBoxSymbol(),
+                        ElementFactory.Instance.CreateGraphicElement(layout, Rect(panelRect), WhiteBoxSymbol(),
                                                                      panel.Name + "_bg");
                         result.Created.Add(panel.Name + "_bg");
                     });
@@ -361,7 +376,7 @@ namespace GeoCartoBridge
                 MapFrame? mf = null;
                 Guarded(result, panel.Name, () =>
                 {
-                    mf = ElementFactory.Instance.CreateMapFrameElement(layout, Rect(panel.Rect), map, panel.Name);
+                    mf = ElementFactory.Instance.CreateMapFrameElement(layout, Rect(panelRect), map, panel.Name);
                     if (mf == null)
                     {
                         throw new InvalidOperationException("map frame could not be created");
@@ -408,7 +423,7 @@ namespace GeoCartoBridge
                             throw new InvalidOperationException("no graticule style item was found");
                         }
                         mf!.AddGrid(gridItem);
-                        ApplyEdgeAwareGraticule(mf, panel, options);
+                        ApplyEdgeAwareGraticule(mf, panel, panelEdges, options);
                         result.Created.Add(panel.Name + "_graticule");
                     });
                 }
@@ -417,10 +432,13 @@ namespace GeoCartoBridge
                 {
                     Guarded(result, panel.Name + "_heading", () =>
                     {
+                        var hasTopLabels = panel.Graticule && !panel.IsInset && options.GraticuleStyle != "none"
+                                           && (panelEdges == null || panelEdges.Contains("top"));
+                        var offset = hasTopLabels ? 7.2 : 3.0;
                         var y = panel.IsInset
-                            ? panel.Rect[1] + panel.Rect[3] - 4.5
-                            : panel.Rect[1] + panel.Rect[3] + 4.5;
-                        var x = panel.IsInset ? panel.Rect[0] + panel.Rect[2] / 2.0 : panel.Rect[0] + 1.0;
+                            ? panelRect[1] + panelRect[3] - 4.5
+                            : panelRect[1] + panelRect[3] + offset;
+                        var x = panel.IsInset ? panelRect[0] + panelRect[2] / 2.0 : panelRect[0] + 1.0;
                         var align = panel.IsInset ? HorizontalAlignment.Center : HorizontalAlignment.Left;
                         var size = panel.IsInset ? 10.0 : options.HeadingPt;
                         AddText(layout, panel.Name + "_heading", panel.Heading!, x, y, size,
@@ -624,11 +642,180 @@ namespace GeoCartoBridge
                     result.Created.Add("crs_note");
                 });
             }
+            AcademicLayoutBuilder.SuppressServiceLayerCredits(layout, pageW, result);
             return result;
         }
 
+        /// <summary>
+        /// Keep the double outer neatline cleanly separated from the centered page title so the
+        /// neatline strokes never slice through the title text.
+        /// </summary>
+        private static double[] ResolveNeatlineAgainstTitle(
+            double[] rawNeatline, string? title, double titlePt, double pageH,
+            List<MultipanelFrameSpec> panels, Dictionary<string, double[]> effectiveRects,
+            ref double titleY)
+        {
+            var r = new[] { rawNeatline[0], rawNeatline[1], rawNeatline[2], rawNeatline[3] };
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                return r;
+            }
+            var titleHalfH = Math.Max(4.5, titlePt * 0.353 * 0.72);
+            var titleBottom = titleY - titleHalfH;
+            var outerTop = r[1] + r[3] + 1.8;
+            if (outerTop <= titleBottom - 2.5)
+            {
+                return r;
+            }
+            var highestContent = r[1] + 20.0;
+            foreach (var panel in panels)
+            {
+                if (panel.IsInset) continue;
+                var pr = effectiveRects[panel.Name];
+                var top = pr[1] + pr[3] + (string.IsNullOrWhiteSpace(panel.Heading) ? 4.0 : 10.0);
+                if (top > highestContent) highestContent = top;
+            }
+            var targetInnerTop = titleBottom - 4.3;
+            if (targetInnerTop >= highestContent && targetInnerTop > r[1] + 20.0)
+            {
+                r[3] = targetInnerTop - r[1];
+                return r;
+            }
+            // Panels sit high inside a full-page neatline: place the title cleanly inside the frame.
+            var innerTop = r[1] + r[3];
+            var insideY = innerTop - titleHalfH - 2.5;
+            if (insideY >= highestContent + 1.5)
+            {
+                titleY = insideY;
+            }
+            else if (targetInnerTop > r[1] + 20.0)
+            {
+                r[3] = targetInnerTop - r[1];
+            }
+            return r;
+        }
+
+        /// <summary>
+        /// Guarantee at least <see cref="RowHeadingClearanceMm"/> between stacked non-inset panel
+        /// rows when a lower panel carries a heading, preventing headings from sitting on the upper
+        /// row's bottom border.
+        /// </summary>
+        private static Dictionary<string, double[]> EnsurePanelRowGaps(
+            List<MultipanelFrameSpec> allPanels, List<MultipanelFrameSpec> gridPanels)
+        {
+            var rects = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            foreach (var p in allPanels)
+            {
+                rects[p.Name] = new[] { p.Rect[0], p.Rect[1], p.Rect[2], p.Rect[3] };
+            }
+            if (gridPanels.Count < 2)
+            {
+                return rects;
+            }
+            var trimByPanel = new Dictionary<string, double>(StringComparer.Ordinal);
+            foreach (var lower in gridPanels)
+            {
+                if (string.IsNullOrWhiteSpace(lower.Heading)) continue;
+                var lr = rects[lower.Name];
+                var lTop = lr[1] + lr[3];
+                var minGap = double.PositiveInfinity;
+                foreach (var upper in gridPanels)
+                {
+                    if (ReferenceEquals(lower, upper)) continue;
+                    var ur = rects[upper.Name];
+                    var xOverlap = ur[0] < lr[0] + lr[2] - 2.0 && ur[0] + ur[2] > lr[0] + 2.0;
+                    if (!xOverlap || ur[1] < lTop - 2.0) continue;
+                    var gap = ur[1] - lTop;
+                    if (gap < minGap) minGap = gap;
+                }
+                if (minGap < RowHeadingClearanceMm)
+                {
+                    var deficit = Math.Min(6.5, RowHeadingClearanceMm - minGap);
+                    if (lr[3] - deficit >= 20.0)
+                    {
+                        trimByPanel[lower.Name] = deficit;
+                    }
+                }
+            }
+            if (trimByPanel.Count > 0)
+            {
+                // Snapshot original top Y before mutating so every panel in the same row gets identical trim.
+                var origTops = new Dictionary<string, double>(StringComparer.Ordinal);
+                foreach (var p in gridPanels)
+                {
+                    origTops[p.Name] = rects[p.Name][1] + rects[p.Name][3];
+                }
+                foreach (var panel in gridPanels)
+                {
+                    var pr = rects[panel.Name];
+                    var myTop = origTops[panel.Name];
+                    var rowMaxTrim = 0.0;
+                    foreach (var kv in trimByPanel)
+                    {
+                        if (Math.Abs(origTops[kv.Key] - myTop) <= 3.0 && kv.Value > rowMaxTrim)
+                        {
+                            rowMaxTrim = kv.Value;
+                        }
+                    }
+                    if (rowMaxTrim > 0.0 && pr[3] - rowMaxTrim >= 20.0)
+                    {
+                        pr[3] -= rowMaxTrim;
+                    }
+                }
+            }
+            return rects;
+        }
+
+        /// <summary>
+        /// When callers omit <c>graticule_edges</c> on a multi-panel grid, automatically restrict
+        /// graticule degree labels to exterior edges so neighbouring panels never collide or clip.
+        /// </summary>
+        private static Dictionary<string, string[]?> ResolveGraticuleEdges(
+            List<MultipanelFrameSpec> allPanels, List<MultipanelFrameSpec> gridPanels,
+            Dictionary<string, double[]> rects)
+        {
+            var resolved = new Dictionary<string, string[]?>(StringComparer.Ordinal);
+            foreach (var p in allPanels)
+            {
+                if (p.GraticuleEdges is { Length: > 0 } || p.IsInset || gridPanels.Count < 2)
+                {
+                    resolved[p.Name] = p.GraticuleEdges;
+                    continue;
+                }
+                var pr = rects[p.Name];
+                var hasLeft = false;
+                var hasRight = false;
+                var hasTop = false;
+                var hasBottom = false;
+                foreach (var other in gridPanels)
+                {
+                    if (ReferenceEquals(p, other)) continue;
+                    var or = rects[other.Name];
+                    var yOverlap = or[1] < pr[1] + pr[3] - 2.0 && or[1] + or[3] > pr[1] + 2.0;
+                    var xOverlap = or[0] < pr[0] + pr[2] - 2.0 && or[0] + or[2] > pr[0] + 2.0;
+                    if (yOverlap)
+                    {
+                        if (or[0] + or[2] <= pr[0] + 4.0) hasLeft = true;
+                        if (or[0] >= pr[0] + pr[2] - 4.0) hasRight = true;
+                    }
+                    if (xOverlap)
+                    {
+                        if (or[1] >= pr[1] + pr[3] - 4.0) hasTop = true;
+                        if (or[1] + or[3] <= pr[1] + 4.0) hasBottom = true;
+                    }
+                }
+                var edges = new List<string>();
+                if (!hasLeft) edges.Add("left");
+                if (!hasRight) edges.Add("right");
+                if (!hasTop) edges.Add("top");
+                if (!hasBottom) edges.Add("bottom");
+                resolved[p.Name] = edges.ToArray();
+            }
+            return resolved;
+        }
+
         private static void ApplyEdgeAwareGraticule(MapFrame mapFrame, MultipanelFrameSpec panel,
-                                                    MultipanelLayoutOptions options)
+                                                    string[]? edges, MultipanelLayoutOptions options)
         {
             var grids = mapFrame.GetGrids();
             if (grids == null)
@@ -645,10 +832,9 @@ namespace GeoCartoBridge
             var tickLine = SymbolFactory.Instance.ConstructLineSymbol(Rgb(Ink), 0.5, SimpleLineStyle.Solid).MakeSymbolReference();
             var faintLine = SymbolFactory.Instance.ConstructLineSymbol(Rgb(new[] { 185, 185, 185 }), 0.3, SimpleLineStyle.Solid).MakeSymbolReference();
 
-            var edges = panel.GraticuleEdges;
             int[]? ewAffinity = null;
             int[]? nsAffinity = null;
-            if (edges is { Length: > 0 })
+            if (edges != null)
             {
                 var ew = new List<int>();
                 var ns = new List<int>();
@@ -670,7 +856,7 @@ namespace GeoCartoBridge
                     continue;
                 }
                 graticule.IsAutoScaled = false;
-                if (edges is { Length: > 0 })
+                if (edges != null)
                 {
                     graticule.MapGridEdges = Enumerable.Range(0, 4)
                         .Select(i => new CIMMapGridEdge { PartIndex = 0, SegmentIndices = new[] { i } })
@@ -704,9 +890,12 @@ namespace GeoCartoBridge
                     else if (line.ElementType == GridElementType.Label)
                     {
                         if (!seenLabel.Add(line.GridLineOrientation)) continue;
+                        var aff = line.GridLineOrientation == GridLineOrientation.EastWest ? ewAffinity : nsAffinity;
+                        // Omitting a label grid-line completely when its edge affinity is empty prevents
+                        // ArcGIS Pro from falling back to drawing interior labels on middle-column panels.
+                        if (aff != null && aff.Length == 0) continue;
                         line.Symbol = null;
                         if (line.Pattern != null) line.Pattern.Interval = interval;
-                        var aff = line.GridLineOrientation == GridLineOrientation.EastWest ? ewAffinity : nsAffinity;
                         StyleTick(line.FromTick, null, labelSym, line.GridLineOrientation, aff);
                         StyleTick(line.ToTick, null, labelSym, line.GridLineOrientation, aff);
                         kept.Add(line);
