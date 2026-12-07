@@ -1,12 +1,13 @@
 """Pure-standard-library MCP JSON-RPC 2.0 server for the original GeoCarto tools.
 
-The server exposes twenty tools that directly call the modules already merged in this repository:
+The server exposes twenty-two tools that directly call the modules already merged in this repository:
 T01 ``classify_engine``, T04 ``cartography_presets`` / ``map_qa_checker``, T03
 ``cloud_data_engine``, the localhost ``pro_http_bridge`` client, the T09 renderer, the T14
 original academic template library, T17 ``admin_boundary_engine``, T21
-``spatial_evolution`` and T23 ``terrain_profile``.  It can be driven over stdio
-(``serve_stdio``) or message by message (``handle_json`` / ``handle_message``), which keeps the
-protocol fully testable with ``io.StringIO``.
+``spatial_evolution``, T23 ``terrain_profile`` and the T27 in-place layout inspection/editing
+endpoints.  It can be driven over stdio (``serve_stdio``) or message by message
+(``handle_json`` / ``handle_message``), which keeps the protocol fully testable with
+``io.StringIO``.
 """
 
 import argparse
@@ -350,8 +351,88 @@ def _tool_schema(properties=None, required=None, description=None):
     return schema
 
 
+# T27 deep-style keys are forwarded only when the caller actually supplies a non-None value,
+# so the same tool keeps working against a pre-T27 bridge for basic move/text edits.
+_TWEAK_STYLE_KEYS = (
+    'font_name', 'font_size_pt', 'bold', 'italic', 'color_rgb',
+    'scalebar_style', 'scalebar_unit', 'scalebar_divisions', 'scalebar_subdivisions',
+    'north_arrow_style',
+    'legend_title', 'legend_title_pt', 'legend_item_pt', 'legend_columns',
+    'legend_show_layer_name', 'legend_show_heading', 'legend_exclude_layers',
+    'patch_width_pt', 'patch_height_pt',
+    'graticule_size_pt', 'graticule_font', 'graticule_interval', 'graticule_visible',
+)
+
+
+def _element_tweak_properties():
+    """Shared position/visibility/style property schemas for single and batch edits."""
+    return {
+        'dx_mm': {'type': 'number', 'description': 'Relative horizontal shift in mm.'},
+        'dy_mm': {'type': 'number', 'description': 'Relative vertical shift in mm.'},
+        'x_mm': {'type': 'number', 'description': 'Absolute X origin in mm.'},
+        'y_mm': {'type': 'number', 'description': 'Absolute Y origin in mm.'},
+        'width_mm': {'type': 'number', 'exclusiveMinimum': 0},
+        'height_mm': {'type': 'number', 'exclusiveMinimum': 0},
+        'text': {'type': 'string', 'description': 'Replacement text for a text element.'},
+        'visible': {'type': 'boolean', 'description': 'Toggle visibility on or off.'},
+        'include_background': {'type': 'boolean', 'default': True,
+                               'description': 'Mirror move/visibility onto paired *_background card.'},
+        'font_name': {'type': 'string', 'description': 'Font family, e.g. "Times New Roman".'},
+        'font_size_pt': {'type': 'number', 'exclusiveMinimum': 0,
+                         'description': 'Font size in points.'},
+        'bold': {'type': 'boolean'},
+        'italic': {'type': 'boolean'},
+        'color_rgb': {'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': 255},
+                      'minItems': 3, 'maxItems': 3},
+        'scalebar_style': {'type': 'string',
+                           'description': 'Scalebar style, e.g. single_line / double_line / alternating / hollow.'},
+        'scalebar_unit': {'type': 'string',
+                          'description': 'Scalebar unit, e.g. kilometers or meters.'},
+        'scalebar_divisions': {'type': 'integer', 'minimum': 1},
+        'scalebar_subdivisions': {'type': 'integer', 'minimum': 0},
+        'north_arrow_style': {'type': 'string',
+                              'description': 'ArcGIS Pro north-arrow style identifier.'},
+        'legend_title': {'type': 'string'},
+        'legend_title_pt': {'type': 'number', 'exclusiveMinimum': 0},
+        'legend_item_pt': {'type': 'number', 'exclusiveMinimum': 0},
+        'legend_columns': {'type': 'integer', 'minimum': 1},
+        'legend_show_layer_name': {'type': 'boolean'},
+        'legend_show_heading': {'type': 'boolean'},
+        'legend_exclude_layers': {'type': 'array', 'items': {'type': 'string'}},
+        'patch_width_pt': {'type': 'number', 'exclusiveMinimum': 0},
+        'patch_height_pt': {'type': 'number', 'exclusiveMinimum': 0},
+        'graticule_size_pt': {'type': 'number', 'exclusiveMinimum': 0},
+        'graticule_font': {'type': 'string'},
+        'graticule_interval': {'type': 'number', 'exclusiveMinimum': 0},
+        'graticule_visible': {'type': 'boolean'},
+    }
+
+
+def _element_edit_schema():
+    properties = _element_tweak_properties()
+    properties.update({
+        'element_name': {'type': 'string', 'minLength': 1,
+                         'description': 'Select exactly one element by name.'},
+        'element_names': {'type': 'array', 'minItems': 1,
+                          'items': {'type': 'string', 'minLength': 1},
+                          'description': 'Select several elements by exact name.'},
+        'match_kind': {'type': 'string', 'minLength': 1,
+                       'description': 'T27 selector family, e.g. text / name / kind.'},
+        'match_prefix': {'type': 'string', 'description': 'Require this name/text prefix.'},
+        'match_suffix': {'type': 'string', 'description': 'Require this name/text suffix.'},
+    })
+    schema = {'type': 'object', 'properties': properties, 'required': [],
+              'additionalProperties': False}
+    schema['oneOf'] = [
+        {'required': ['element_name']},
+        {'required': ['element_names']},
+        {'required': ['match_kind']},
+    ]
+    return schema
+
+
 class GeoCartoMCPServer:
-    """MCP 2.0 server with nineteen tools registered by default.
+    """MCP 2.0 server with twenty-two tools registered by default.
 
     Parameters
     ----------
@@ -648,26 +729,20 @@ class GeoCartoMCPServer:
             se_schema['inputSchema'],
             self._tool_analyze_spatiotemporal_evolution,
         )
+        tweak_properties = _element_tweak_properties()
+        tweak_properties['layout_name'] = {'type': 'string', 'minLength': 1}
+        tweak_properties['element_name'] = {
+            'type': 'string', 'minLength': 1,
+            'description': 'Element name, e.g. title, legend, scalebar, north_arrow, locator_frame.'}
         self.register_tool(
             'pro_tweak_layout_element',
-            'Nudge, resize, retext, or toggle visibility of one existing element on a live '
-            'ArcGIS Pro layout (POST /layout/tweak_element) without re-assembling the whole '
-            'page. Ideal right after visually inspecting a pro_live_export preview image.',
-            _tool_schema({
-                'layout_name': {'type': 'string', 'minLength': 1},
-                'element_name': {'type': 'string', 'minLength': 1,
-                                 'description': 'Element name, e.g. title, legend, scalebar, north_arrow, locator_frame.'},
-                'dx_mm': {'type': 'number', 'description': 'Relative horizontal shift in mm.'},
-                'dy_mm': {'type': 'number', 'description': 'Relative vertical shift in mm.'},
-                'x_mm': {'type': 'number', 'description': 'Absolute X origin in mm.'},
-                'y_mm': {'type': 'number', 'description': 'Absolute Y origin in mm.'},
-                'width_mm': {'type': 'number', 'exclusiveMinimum': 0},
-                'height_mm': {'type': 'number', 'exclusiveMinimum': 0},
-                'text': {'type': 'string', 'description': 'Replacement text for a text element.'},
-                'visible': {'type': 'boolean', 'description': 'Toggle visibility on or off.'},
-                'include_background': {'type': 'boolean', 'default': True,
-                                       'description': 'Mirror move/visibility onto paired *_background card.'},
-            }, ['layout_name', 'element_name']),
+            'Edit ONE existing element on a live ArcGIS Pro layout in place (POST '
+            '/layout/tweak_element) without re-assembling the page: move/resize/retext/toggle '
+            'visibility plus T27 deep-style fields for fonts, scalebar, north arrow, legend and '
+            'graticule. For several elements (e.g. six subplot headings) prefer '
+            'pro_batch_tweak_layout after pro_inspect_layout; finish with '
+            'pro_live_export(return_preview=true).',
+            _tool_schema(tweak_properties, ['layout_name', 'element_name']),
             self._tool_pro_tweak_layout_element,
         )
         tp_schema = _import_sibling('terrain_profile').TERRAIN_PROFILE_TOOL_SCHEMA
@@ -701,6 +776,36 @@ class GeoCartoMCPServer:
                                    'minItems': 3, 'maxItems': 3},
             }, ['layout_name', 'image_path', 'rect']),
             self._tool_pro_add_layout_picture,
+        )
+        self.register_tool(
+            'pro_inspect_layout',
+            'Inspect one existing layout (or the active layout when layout_name is omitted) '
+            'before editing it, including a user-created old .aprx layout. Returns every '
+            'element\'s name, type, coordinates, font/size and the current scalebar, north-arrow, '
+            'legend and graticule parameters in one call (POST /layout/inspect). Use this first, '
+            'then pro_tweak_layout_element or pro_batch_tweak_layout, then '
+            'pro_live_export(return_preview=true).',
+            _tool_schema({
+                'layout_name': {'type': 'string', 'minLength': 1,
+                                'description': 'Optional layout name; omit to inspect the active layout.'},
+            }, []),
+            self._tool_pro_inspect_layout,
+        )
+        self.register_tool(
+            'pro_batch_tweak_layout',
+            'Apply a single-transaction batch of in-place edits to an existing live layout '
+            '(POST /layout/batch_tweak). Never rebuild or re-assemble the layout. Each edit '
+            'selects elements by element_name, element_names, or match_kind + '
+            'match_prefix/match_suffix (e.g. match_kind="text", match_suffix="_heading" for six '
+            'subplot titles) and may set any position/visibility/T27 deep-style field. Inspect '
+            'first with pro_inspect_layout, then verify with '
+            'pro_live_export(return_preview=true).',
+            _tool_schema({
+                'layout_name': {'type': 'string', 'minLength': 1},
+                'edits': {'type': 'array', 'minItems': 1, 'items': _element_edit_schema(),
+                          'description': 'Non-empty array of selector + edit objects.'},
+            }, ['layout_name', 'edits']),
+            self._tool_pro_batch_tweak_layout,
         )
 
     # --- tool implementations ----------------------------------------------------------------
@@ -956,6 +1061,11 @@ class GeoCartoMCPServer:
     def _tool_pro_tweak_layout_element(self, arguments):
         if self.bridge is None:
             raise MCPToolError('No ProHttpBridgeClient was injected into this MCP server')
+        style_kwargs = {
+            key: arguments[key]
+            for key in _TWEAK_STYLE_KEYS
+            if arguments.get(key) is not None
+        }
         return _json_safe(self.bridge.tweak_layout_element(
             arguments['layout_name'],
             arguments['element_name'],
@@ -968,6 +1078,7 @@ class GeoCartoMCPServer:
             text=arguments.get('text'),
             visible=arguments.get('visible'),
             include_background=bool(arguments.get('include_background', True)),
+            **style_kwargs
         ))
 
     @staticmethod
@@ -1009,6 +1120,21 @@ class GeoCartoMCPServer:
             border_width_pt=arguments.get('border_width_pt'),
             background_rgb=arguments.get('background_rgb'),
         ))
+
+    def _tool_pro_inspect_layout(self, arguments):
+        if self.bridge is None:
+            raise MCPToolError('No ProHttpBridgeClient was injected into this MCP server')
+        return _json_safe(self.bridge.inspect_layout(
+            layout_name=arguments.get('layout_name')))
+
+    def _tool_pro_batch_tweak_layout(self, arguments):
+        if self.bridge is None:
+            raise MCPToolError('No ProHttpBridgeClient was injected into this MCP server')
+        edits = arguments.get('edits')
+        if not isinstance(edits, (list, tuple)) or not edits:
+            raise MCPToolError('edits must be a non-empty array of edit objects')
+        return _json_safe(self.bridge.batch_tweak_layout(
+            arguments['layout_name'], edits))
 
     # --- tool invocation ---------------------------------------------------------------------
     def list_tools(self):

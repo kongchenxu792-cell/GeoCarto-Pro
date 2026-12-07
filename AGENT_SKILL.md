@@ -53,7 +53,7 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 
 ---
 
-## 2. The Built-in MCP Tools (20 in v0.6.0)
+## 2. The Built-in MCP Tools (22 in v0.6.0)
 
 | Tool | Purpose |
 |---|---|
@@ -74,7 +74,9 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 | `cloud_cache_stats` | Inspect local STAC/COG raster hot cache |
 | `render_academic_map` | End-to-end plan or live 8-step academic map assembly (supports `auto_basemap=true` + auto Multiply hillshade blending) |
 | `pro_live_export` | QA-gated 300 DPI PNG/PDF export from live ArcGIS Pro (set `return_preview=true` to return an MCP multimodal `image` block for visual self-inspection) |
-| `pro_tweak_layout_element` | Nudge, resize, retext, or toggle one layout element (`dx_mm`/`dy_mm`/`text`/`visible`, auto-syncing paired `*_background`) without re-assembling the whole layout |
+| `pro_tweak_layout_element` | Edit one existing element in place without re-assembling: move/resize/retext/visibility plus T27 deep style (`font_name`, `font_size_pt`, `bold`, `italic`, `color_rgb`, `scalebar_style`, `north_arrow_style`, legend and graticule fields) |
+| `pro_inspect_layout` | Inspect one existing layout (or the active layout) before editing — including user-created old `.aprx` layouts — and return every element's name/type/coordinates/font/size plus scalebar, north-arrow, legend and graticule parameters |
+| `pro_batch_tweak_layout` | Single-transaction in-place batch edit of an existing layout; selectors `element_name` / `element_names` / `match_kind`+`match_prefix`+`match_suffix`, all position/visibility/style fields, never rebuild |
 | `generate_terrain_profile` | Publication-grade A-A' terrain profile from a DEM GeoTIFF or offline arrays: relief/ascent statistics, `compact=True` 80%+ plot area, 8–10 pt print typography, `hypsometric`/`nature_hypsometric` colours, circular white `A`/`A'` capsules, SVG (no dependencies) and 300-DPI PNG |
 | `pro_add_layout_picture` | Insert a local PNG/JPG profile or chart into a live layout at exact `[x, y, w, h]` mm coordinates, with an optional white card frame |
 
@@ -249,3 +251,65 @@ replace that review.
 `pro_live_export(return_preview=True)`。这套默认值已固化在
 `assets/academic-templates.json` 的 `composite_templates` 中，可直接通过
 `list_academic_templates` 读取，无需用户重复描述。
+
+---
+
+## 8. 已有布局原地精修与旧 `.aprx` 接管规范
+
+当用户对**已有出图**提出局部微调需求——“把 6 个标题字号都调大”“比例尺换 double_line”
+“图例改 3 列、字号大一点”“全图字体换成 Times New Roman”“标题往下挪 2 mm”——
+**严禁从头重跑 `render_academic_map` / `plan_multipanel_layout` / `assemble_*`
+建图或重装配流程**，也不要在现有布局上再叠一层重复元素。直接原地热修。
+
+### 8.1 标准三步闭环
+
+1. **`pro_inspect_layout(layout_name=...)`** — 先透视所有元素名、类型、坐标、字体字号，
+   以及比例尺 / 图例 / 指北针 / 经纬网的当前参数。用户自己手工创建的旧 `.aprx` 布局
+   同样先 inspect，不重建；省略 `layout_name` 时检查当前活动布局。
+2. **`pro_batch_tweak_layout(layout_name, edits=[...])`** — 单事务批量改完；只改一个元素时
+   也可用 `pro_tweak_layout_element`。选择器三选一：
+   - `element_name`：精确命中单个元素；
+   - `element_names`：精确命中多个元素；
+   - `match_kind` + `match_prefix` / `match_suffix`：按文本/名称模式匹配，例如
+     `match_kind: "text"`, `match_suffix: "_heading"` 一次命中 6 个子图标题。
+3. **`pro_live_export(return_preview=True)`** — 快速 300 DPI 导出并看图复核字号、对齐、
+   图例、比例尺、经纬网与端点胶囊；确认无误后再向用户汇报完成。
+
+### 8.2 一次改 6 个标题 + 换比例尺样式（示例）
+
+```json
+{
+  "layout_name": "StudyArea_Figure3",
+  "edits": [
+    {
+      "match_kind": "text",
+      "match_suffix": "_heading",
+      "font_name": "Times New Roman",
+      "font_size_pt": 15,
+      "bold": true
+    },
+    {
+      "element_name": "scalebar",
+      "scalebar_style": "double_line",
+      "scalebar_divisions": 5
+    },
+    {
+      "element_name": "legend",
+      "legend_columns": 3,
+      "legend_title_pt": 11,
+      "legend_item_pt": 8.5
+    }
+  ]
+}
+```
+
+调用 `pro_batch_tweak_layout` 后立即 `pro_live_export(return_preview=True)`。
+若只是单点微调（例如标题下移 2 mm），用 `pro_tweak_layout_element` 即可，同样不需要重装配。
+
+### 8.3 兼容与边界
+
+- 新样式字段只有在调用方传入非 `null` 值时才透传；旧版 bridge 的基本移动 / 改字调用
+  保持 100% 兼容，不会因未合入 T27 而报错。
+- 不要修改 `.aprx` 中已有的元素名；`pro_inspect_layout` 返回的名称就是批量选择器的依据。
+- 若 inspect 发现目标元素名与预期不符，先修正选择器或改用 `element_names`，不要重建布局。
+- 只有用户明确要求“重画 / 换版式 / 换模板 / 从零开始”时，才回到 render / assemble 流程。
