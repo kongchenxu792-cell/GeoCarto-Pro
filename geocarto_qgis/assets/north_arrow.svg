@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="96" viewBox="0 0 64 96">
+  <path d="M32 4 L52 76 L32 64 L12 76 Z" fill="#202020" stroke="#ffffff" stroke-width="2"/>
+  <path d="M32 4 L32 64 L12 76 Z" fill="#f5f5f5" stroke="#202020" stroke-width="1.2"/>
+  <text x="32" y="92" text-anchor="middle" font-family="Arial" font-size="14" font-weight="bold" fill="#202020">N</text>
+</svg>
