@@ -171,6 +171,13 @@ class StaticPluginTests(unittest.TestCase):
                       "QgsLayerTreeGroup"):
             self.assertIn(token, operations, token)
 
+    def test_live_render_hotfixes(self):
+        operations = self.read("qgis_operations.py")
+        for token in ("setCrs(layers[0].crs())", "removeMapLayer(existing.id())",
+                      "def _legend_picture", "include_legend", "double_neatline",
+                      "image.save(path, \"PNG\")", "displayBandName = False"):
+            self.assertIn(token, operations, token)
+
     def test_zip_build_and_static_audit(self):
         problems = build_qgis_zip.audit()
         self.assertEqual(problems, [])
