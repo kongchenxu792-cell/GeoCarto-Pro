@@ -825,7 +825,8 @@ class AddinSourceContractTests(unittest.TestCase):
                     'graticule_visible'):
             self.assertIn('"%s"' % key, engine, key)
         for token in ('ReplaceScaleBar(', 'ReplaceNorthArrow(', 'CreateMapSurroundElement(',
-                      'layout.DeleteElement(old)', 'definition.Units = (dynamic)UnitValue',
+                      'layout.DeleteElement(old)',
+                      'definition.Units = meters ? LinearUnit.Meters : LinearUnit.Kilometers;',
                       'SetGrids(grids)', 'line.Pattern.Interval = edit.GraticuleInterval',
                       'CIMTextGraphic', 'CIMTextSymbol', 'CIMLegend', 'CIMScaleBar'):
             self.assertIn(token, engine, token)

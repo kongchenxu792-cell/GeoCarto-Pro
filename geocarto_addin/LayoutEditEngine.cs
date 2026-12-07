@@ -378,7 +378,9 @@ namespace GeoCartoBridge
                                                                   "Scale bar '" + scaleBar.Name + "' has no definition");
                     if (edit.ScalebarUnit != null)
                     {
-                        definition.Units = (dynamic)UnitValue(edit.ScalebarUnit);
+                        var meters = edit.ScalebarUnit == "meters";
+                        definition.Units = meters ? LinearUnit.Meters : LinearUnit.Kilometers;
+                        definition.UnitLabel = meters ? "m" : "km";
                     }
                     if (edit.ScalebarDivisions.HasValue) definition.Divisions = edit.ScalebarDivisions.Value;
                     if (edit.ScalebarSubdivisions.HasValue) definition.Subdivisions = edit.ScalebarSubdivisions.Value;
@@ -389,6 +391,12 @@ namespace GeoCartoBridge
                             if (edit.FontName != null) labelSymbol.FontFamilyName = edit.FontName;
                             if (edit.FontSizePt.HasValue) labelSymbol.Height = edit.FontSizePt.Value;
                             definition.LabelSymbol = labelSymbol.MakeSymbolReference();
+                        }
+                        if (definition.UnitLabelSymbol?.Symbol is CIMTextSymbol unitSymbol)
+                        {
+                            if (edit.FontName != null) unitSymbol.FontFamilyName = edit.FontName;
+                            if (edit.FontSizePt.HasValue) unitSymbol.Height = edit.FontSizePt.Value;
+                            definition.UnitLabelSymbol = unitSymbol.MakeSymbolReference();
                         }
                     }
                     scaleBar.SetDefinition(definition);
@@ -592,9 +600,11 @@ namespace GeoCartoBridge
             if (previous != null && created.GetDefinition() is CIMScaleBar definition)
             {
                 definition.Units = previous.Units;
+                definition.UnitLabel = previous.UnitLabel;
                 definition.Divisions = previous.Divisions;
                 definition.Subdivisions = previous.Subdivisions;
                 if (previous.LabelSymbol != null) definition.LabelSymbol = previous.LabelSymbol;
+                if (previous.UnitLabelSymbol != null) definition.UnitLabelSymbol = previous.UnitLabelSymbol;
                 created.SetDefinition(definition);
             }
             return created;
@@ -706,24 +716,13 @@ namespace GeoCartoBridge
             return null;
         }
 
-        private static string? UnitName(object? units)
+        private static string? UnitName(Unit? units)
         {
             if (units == null) return null;
-            var name = units.ToString() ?? string.Empty;
-            return name.IndexOf("Meter", StringComparison.OrdinalIgnoreCase) >= 0 ? "meters" : "kilometers";
-        }
-
-        private static object UnitValue(string unit)
-        {
-            // Unit enums live on the scale-bar definition type; resolve without hard-coding its enum.
-            var property = typeof(CIMScaleBar).GetProperty("Units");
-            var enumType = property?.PropertyType;
-            if (enumType == null || !enumType.IsEnum)
-            {
-                throw new BridgeException(500, BridgeContract.Codes.InternalError,
-                                          "The scale-bar unit type could not be resolved");
-            }
-            return Enum.Parse(enumType, unit == "meters" ? "Meters" : "Kilometers", true);
+            var name = units.Name ?? units.ToString() ?? string.Empty;
+            if (name.IndexOf("Kilometer", StringComparison.OrdinalIgnoreCase) >= 0) return "kilometers";
+            if (name.IndexOf("Meter", StringComparison.OrdinalIgnoreCase) >= 0) return "meters";
+            return name.ToLowerInvariant();
         }
     }
 }
