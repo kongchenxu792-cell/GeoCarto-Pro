@@ -51,8 +51,14 @@ namespace GeoCartoBridge
         /// <summary>POST /layout/assemble_multipanel</summary>
         Task<object> AssembleMultipanelLayoutAsync(JsonElement body);
 
+        /// <summary>POST /layout/inspect</summary>
+        Task<object> InspectLayoutAsync(JsonElement body);
+
         /// <summary>POST /layout/tweak_element</summary>
         Task<object> TweakLayoutElementAsync(JsonElement body);
+
+        /// <summary>POST /layout/batch_tweak</summary>
+        Task<object> BatchTweakLayoutAsync(JsonElement body);
 
         /// <summary>POST /layout/add_picture</summary>
         Task<object> AddLayoutPictureAsync(JsonElement body);

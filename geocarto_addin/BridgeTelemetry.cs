@@ -246,7 +246,9 @@ namespace GeoCartoBridge
                 case "/layout/assemble_academic": return "装配学术版面（图廓/经纬网/图例/比例尺）";
                 case "/layout/save_template": return "保存 .pagx 学术布局模板";
                 case "/layout/assemble_multipanel": return "装配多图框学术组合版面（三联/双联/多期网格）";
-                case "/layout/tweak_element": return "微调布局元素（平移/尺寸/文本/显隐）";
+                case "/layout/tweak_element": return "微调布局元素（平移/尺寸/文本/显隐/原地样式）";
+                case "/layout/inspect": return "透视已有布局元素与样式";
+                case "/layout/batch_tweak": return "单事务批量微调布局元素";
                 case "/layout/add_picture": return "插入布局图片（剖面图/统计图嵌板）";
                 case "/": return "处理桥接请求";
                 default: return "处理请求 " + NormalizePath(path);

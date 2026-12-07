@@ -42,10 +42,13 @@ METHOD_TO_ENDPOINT = {
     'AssembleMultipanelLayoutAsync': 'assemble_multipanel',
     'TweakLayoutElementAsync': 'tweak_element',
     'AddLayoutPictureAsync': 'add_picture',
+    'InspectLayoutAsync': 'inspect',
+    'BatchTweakLayoutAsync': 'batch_tweak',
 }
 POST_PATHS = ['/arcpy/run', '/layer/style', '/layout/add_picture', '/layout/assemble_academic',
-              '/layout/assemble_multipanel', '/layout/create', '/layout/export',
-              '/layout/save_template', '/layout/tweak_element', '/map/add_layer', '/map/create',
+              '/layout/assemble_multipanel', '/layout/batch_tweak', '/layout/create',
+              '/layout/export', '/layout/inspect', '/layout/save_template',
+              '/layout/tweak_element', '/map/add_layer', '/map/create',
               '/project/ensure', '/project/save']
 MARKER_STYLES = ('circle', 'double_circle', 'square', 'triangle', 'diamond', 'star',
                  'cross', 'plus', 'city_seat')
@@ -83,6 +86,9 @@ def mock_data_keys():
         created_layout = client.create_layout('Layout')
         client.assemble_academic_layout('Layout', 'Demo', 'Mock title', open_view=False)
         tweaked = client.tweak_layout_element('Layout', 'title', dx_mm=1.0)
+        inspected = client.inspect_layout('Layout')
+        batched = client.batch_tweak_layout('Layout', [
+            {'match_kind': 'text', 'match_suffix': 'note', 'font_size_pt': 10.5}])
         picture = client.add_layout_picture('Layout', str(ROOT / 'docs' / 'images' / 'ui_ribbon_addin.png'),
                                             [20.0, 20.0, 120.0, 50.0], name='mock_picture')
         return {
@@ -93,6 +99,8 @@ def mock_data_keys():
             'add_layer': client.add_layer('Demo', 'C:/data/a.shp', 'A'),
             'create_layout': created_layout,
             'tweak_element': tweaked,
+            'inspect': inspected,
+            'batch_tweak': batched,
             'add_picture': picture,
             'export_layout': client.export_layout('Layout', 'C:/temp/x.png'),
             'save_project': client.save_project(),
@@ -313,7 +321,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('internal sealed class GeoCartoModule : Module', read('GeoCartoModule.cs'))
         self.assertIn('internal sealed class StatusButton : Button', read('StatusButton.cs'))
 
-    def test_fifteen_endpoints_and_the_original_nine_stay_verbatim(self):
+    def test_seventeen_endpoints_and_the_original_nine_stay_verbatim(self):
         contract = read('BridgeContract.cs')
         self.assertIn('public const string ApiVersion = "1.0";', contract)
         self.assertIn('public const string AddInVersion = "0.6.0";', contract)
@@ -321,8 +329,8 @@ class AddinSourceContractTests(unittest.TestCase):
         posts = set(re.findall(r'"(/[a-z_/]+)"', contract[contract.index('PostEndpoints ='):contract.index('public static class Codes')]))
         self.assertEqual(gets, {'/health', '/status'})
         self.assertEqual(sorted(posts), POST_PATHS)
-        self.assertEqual(len(posts | gets), 15)
-        # Both C# and Python now expose all fifteen endpoints identically.
+        self.assertEqual(len(posts | gets), 17)
+        # Both C# and Python now expose all seventeen endpoints identically.
         python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
         python_paths = set(re.findall(r"'(/[a-z_/]+)'", python[python.index('def _route'):python.index('# --- endpoint state')]))
         self.assertEqual(python_paths, posts | gets)
@@ -333,9 +341,11 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('_executor.AssembleMultipanelLayoutAsync(body)', server)
         self.assertIn('_executor.TweakLayoutElementAsync(body)', server)
         self.assertIn('_executor.AddLayoutPictureAsync(body)', server)
+        self.assertIn('_executor.InspectLayoutAsync(body)', server)
+        self.assertIn('_executor.BatchTweakLayoutAsync(body)', server)
         interface = read('IProOperationExecutor.cs')
-        self.assertEqual(len(re.findall(r'Task<object> \w+Async\(', interface)), 15)
-        self.assertEqual(len(METHOD_TO_ENDPOINT), 15)
+        self.assertEqual(len(re.findall(r'Task<object> \w+Async\(', interface)), 17)
+        self.assertEqual(len(METHOD_TO_ENDPOINT), 17)
 
     def test_error_codes_match_the_python_mock(self):
         contract = read('BridgeContract.cs')
@@ -378,6 +388,9 @@ class AddinSourceContractTests(unittest.TestCase):
                     # v0.5.0-p1 adds "switched"; the Python mock of the moment predates it.
                     self.assertTrue(expected <= keys, expected - keys)
                     self.assertEqual(keys - expected, {'switched'})
+                elif endpoint in ('inspect', 'batch_tweak'):
+                    # the batch result dictionaries intentionally also contain per-element keys
+                    self.assertTrue(expected <= keys, expected - keys)
                 elif endpoint == 'status':
                     # HttpBridgeServer.WithTelemetry() merges the telemetry keys on top of StatusAsync();
                     # the Python mock of the moment only knows the first three of them.
@@ -388,7 +401,7 @@ class AddinSourceContractTests(unittest.TestCase):
                 else:
                     self.assertEqual(keys, expected)
         # request field names
-        operations = read('ProOperations.cs') + read('AcademicLayoutBuilder.cs') + read('MultipanelLayoutBuilder.cs')
+        operations = read('ProOperations.cs') + read('LayoutEditEngine.cs') + read('AcademicLayoutBuilder.cs') + read('MultipanelLayoutBuilder.cs')
         for key in ('aprx_path', 'create_if_missing', 'switch_project', 'name', 'clear_default_basemaps',
                     'map_name', 'data_path', 'clear_existing', 'layer_name', 'visible', 'width_mm',
                     'height_mm', 'open_view', 'layout_name', 'element_name', 'dx_mm', 'text',
@@ -396,7 +409,14 @@ class AddinSourceContractTests(unittest.TestCase):
                     'hatch_rgb', 'hatch_angle_deg', 'hatch_separation_pt', 'hatch_width_pt',
                     'label_color_rgb', 'marker_style', 'image_path', 'output_path', 'dpi',
                     'basemap', 'legend_heading', 'legend_exclude_layers', 'legend_columns',
-                    'locator_extent', 'locator_background_rgb', 'action', 'params'):
+                    'locator_extent', 'locator_background_rgb', 'dx_mm', 'dy_mm', 'font_name',
+                    'font_size_pt', 'bold', 'italic', 'color_rgb', 'scalebar_style',
+                    'scalebar_unit', 'scalebar_divisions', 'scalebar_subdivisions',
+                    'north_arrow_style', 'legend_title', 'legend_title_pt', 'legend_item_pt',
+                    'legend_show_layer_name', 'legend_show_heading', 'patch_width_pt',
+                    'patch_height_pt', 'graticule_size_pt', 'graticule_font',
+                    'graticule_interval', 'graticule_visible', 'element_names', 'match_kind',
+                    'match_prefix', 'match_suffix', 'action', 'params'):
             self.assertIn('"%s"' % key, operations, key)
 
     def test_security_rules_are_implemented(self):
@@ -758,6 +778,93 @@ class AddinSourceContractTests(unittest.TestCase):
                 client.assemble_academic_layout('Layout', 'BasemapDemo', 'Title',
                                                 locator_extent=[10, 20])
 
+    def test_inspect_layout_contract(self):
+        contract = read('BridgeContract.cs')
+        self.assertIn('"/layout/inspect"', contract)
+        operations = csharp_method_source('InspectLayoutAsync')
+        for token in ('LayoutView.Active?.Layout', 'layout.GetPage()',
+                      'layout.GetElementsAsFlattenedList()', 'LayoutEditEngine.Describe',
+                      '["page_width_mm"] = page.Width', '["element_count"] = elements.Count',
+                      '["elements"] = elements'):
+            self.assertIn(token, operations, token)
+        engine = read('LayoutEditEngine.cs')
+        for kind in ('"text"', '"legend"', '"scalebar"', '"north_arrow"',
+                     '"map_frame"', '"picture"', '"graphic"', '"other"'):
+            self.assertIn(kind, engine, kind)
+        for field in ('font_name', 'font_size_pt', 'color_rgb', 'map_frame', 'divisions',
+                      'subdivisions', 'title_size_pt', 'item_size_pt', 'has_graticule'):
+            self.assertIn('["%s"]' % field, engine, field)
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn('def inspect_layout(self, layout_name=None, step_desc=None)', python)
+        self.assertIn('def _inspect_layout(self, body)', python)
+
+    def test_batch_tweak_contract(self):
+        contract = read('BridgeContract.cs')
+        self.assertIn('"/layout/batch_tweak"', contract)
+        operations = csharp_method_source('BatchTweakLayoutAsync')
+        for token in ('edits must be a non-empty array', 'LayoutEdit.Parse(editElement, true)',
+                      'ResolveBatchTargets', 'LayoutEditEngine.Apply(layout, target, edit, warnings)',
+                      '["tweaked_count"] = touched.Count', '["results"] = results',
+                      '["warnings"] = warnings'):
+            self.assertIn(token, operations, token)
+        for selector in ('"element_name"', '"element_names"', '"match_kind"',
+                         '"match_prefix"', '"match_suffix"'):
+            self.assertIn(selector, read('LayoutEditEngine.cs'), selector)
+        python = (ROOT / 'src' / 'geocarto_pro' / 'pro_http_bridge.py').read_text(encoding='utf-8')
+        self.assertIn('def batch_tweak_layout(self, layout_name, edits, step_desc=None)', python)
+        self.assertIn('def _batch_tweak_layout(self, body)', python)
+
+    def test_inplace_style_engine_contract(self):
+        engine = read('LayoutEditEngine.cs')
+        for key in ('font_name', 'font_size_pt', 'bold', 'italic', 'color_rgb',
+                    'scalebar_style', 'scalebar_unit', 'scalebar_divisions', 'scalebar_subdivisions',
+                    'north_arrow_style', 'legend_title', 'legend_title_pt', 'legend_item_pt',
+                    'legend_columns', 'legend_show_layer_name', 'legend_show_heading',
+                    'legend_exclude_layers', 'patch_width_pt', 'patch_height_pt',
+                    'graticule_size_pt', 'graticule_font', 'graticule_interval',
+                    'graticule_visible'):
+            self.assertIn('"%s"' % key, engine, key)
+        for token in ('ReplaceScaleBar(', 'ReplaceNorthArrow(', 'CreateMapSurroundElement(',
+                      'layout.DeleteElement(old)', 'definition.Units = (dynamic)UnitValue',
+                      'SetGrids(grids)', 'line.Pattern.Interval = edit.GraticuleInterval',
+                      'CIMTextGraphic', 'CIMTextSymbol', 'CIMLegend', 'CIMScaleBar'):
+            self.assertIn(token, engine, token)
+
+    def test_inspect_tweak_batch_python_roundtrip(self):
+        with pb.MockProBridgeServer(maps=['Demo'], layouts=['Layout'], aprx_path='mock.aprx',
+                                    write_output=False) as mock:
+            client = pb.ProHttpBridgeClient(port=mock.port)
+            client.create_layout('Layout', width_mm=420, height_mm=297)
+            client.assemble_academic_layout(
+                'Layout', 'Demo', 'Title', source_note='Source', crs_note='CRS',
+                placements={'legend': {'rect': [300, 100, 80, 100]},
+                            'scalebar': {'rect': [30, 20, 70, 16]},
+                            'north_arrow': {'rect': [30, 250, 12, 22]}})
+            inspected = client.inspect_layout('Layout')
+            self.assertEqual((inspected['layout'], inspected['element_count']),
+                             ('Layout', len(inspected['elements'])))
+            self.assertTrue(any(e['kind'] == 'text' and e.get('font_size_pt') for e in inspected['elements']))
+            self.assertTrue(any(e['kind'] == 'legend' for e in inspected['elements']))
+            tweaked = client.tweak_layout_element(
+                'Layout', 'title', font_name='SimHei', font_size_pt=18.5,
+                bold=True, italic=True, color_rgb=[10, 20, 30])
+            self.assertEqual(tweaked['tweaked'], True)
+            self.assertEqual(mock.layout_elements['Layout']['title']['font_size_pt'], 18.5)
+            client.tweak_layout_element('Layout', 'scalebar', scalebar_style='stepped',
+                                        scalebar_unit='meters', scalebar_divisions=3,
+                                        scalebar_subdivisions=1)
+            self.assertEqual(mock.layout_elements['Layout']['scalebar']['scalebar_style'], 'stepped')
+            batched = client.batch_tweak_layout('Layout', [
+                {'match_kind': 'text', 'match_suffix': '_note', 'font_size_pt': 8.0},
+                {'element_name': 'legend', 'legend_columns': 2, 'legend_item_pt': 7.5},
+            ])
+            self.assertEqual(batched['tweaked_count'], 3)
+            self.assertEqual(mock.layout_elements['Layout']['legend']['legend_columns'], 2)
+            with self.assertRaises(ValueError):
+                client.batch_tweak_layout('Layout', [])
+            with self.assertRaises(ValueError):
+                client.batch_tweak_layout('Layout', [{'match_kind': 'text', 'font_size_pt': -1}])
+
     def test_assemble_academic_endpoint_contract(self):
         contract = read('BridgeContract.cs')
         self.assertIn('"/layout/assemble_academic"', contract)
@@ -867,16 +974,17 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertNotIn('OnUiThreadAsync', operations)
         self.assertIn('layout.FindElement(elementName)', operations)
         self.assertIn('BridgeContract.Codes.ElementNotFound', operations)
-        self.assertIn('at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, text, visible is required',
-                      operations)
-        for call in ('element.SetWidth(', 'element.SetHeight(', 'element.SetX(', 'element.SetY(',
-                     'element.SetVisible(', 'textElement.SetTextProperties(', 'background.SetX(',
-                     'background.SetY(', 'background.SetVisible('):
-            self.assertIn(call, operations, call)
-        self.assertIn('elementName + "_background"', operations)
-        self.assertIn('elementName + "_bg"', operations)
-        self.assertIn('BridgeBody.Boolean(body, "include_background", true)', operations)
-        self.assertIn('width_mm and height_mm must be positive', operations)
+        self.assertIn('LayoutEdit.Parse(body, true)', operations)
+        self.assertIn('LayoutEditEngine.Apply(layout, element, edit, warnings)', operations)
+        engine = read('LayoutEditEngine.cs')
+        for call in ('current.SetWidth(', 'current.SetHeight(', 'current.SetX(', 'current.SetY(',
+                     'current.SetVisible(', 'background.SetX(', 'background.SetY(',
+                     'background.SetVisible('):
+            self.assertIn(call, engine, call)
+        self.assertIn('current.Name + "_background"', engine)
+        self.assertIn('current.Name + "_bg"', engine)
+        self.assertIn('include_background', engine)
+        self.assertIn('width_mm must be positive', engine)
         self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', operations),
                          ['layout', 'element', 'x_mm', 'y_mm', 'width_mm', 'height_mm',
                           'visible', 'text', 'tweaked'])
@@ -1057,7 +1165,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('catch (Exception)', block)
         self.assertIn('text = raw.Trim();', block)
 
-    def test_fifteen_chinese_step_names_are_built_in(self):
+    def test_seventeen_chinese_step_names_are_built_in(self):
         telemetry = read('BridgeTelemetry.cs')
         expected = {
             '/health': '检查桥接服务健康状态',
@@ -1073,10 +1181,12 @@ class AddinSourceContractTests(unittest.TestCase):
             '/layout/assemble_academic': '装配学术版面（图廓/经纬网/图例/比例尺）',
             '/layout/save_template': '保存 .pagx 学术布局模板',
             '/layout/assemble_multipanel': '装配多图框学术组合版面（三联/双联/多期网格）',
-            '/layout/tweak_element': '微调布局元素（平移/尺寸/文本/显隐）',
+            '/layout/tweak_element': '微调布局元素（平移/尺寸/文本/显隐/原地样式）',
             '/layout/add_picture': '插入布局图片（剖面图/统计图嵌板）',
+            '/layout/inspect': '透视已有布局元素与样式',
+            '/layout/batch_tweak': '单事务批量微调布局元素',
         }
-        self.assertEqual(len(expected), 15)
+        self.assertEqual(len(expected), 17)
         for path, label in expected.items():
             self.assertIn('case "%s": return "%s";' % (path, label), telemetry, path)
         self.assertIn('DefaultStepDesc(string path)', telemetry)
@@ -1500,6 +1610,46 @@ class AddinBuildTests(unittest.TestCase):
             status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
                                            {'layout_name': 'Missing', 'element_name': 'title', 'dx_mm': 1.0})
             self.assertEqual((status, envelope['error']['code']), (404, 'LAYOUT_NOT_FOUND'))
+
+            # ---- T27: inspect / deep in-place style / batch tweak -----------------------------
+            status, envelope = raw_request(host.port, 'POST', '/layout/inspect', {'layout_name': 'Layout'})
+            assert_envelope(self, envelope, True)
+            inspected = envelope['data']
+            self.assertEqual(sorted(inspected), ['element_count', 'elements', 'layout',
+                                                 'page_height_mm', 'page_width_mm'])
+            self.assertEqual((inspected['layout'], inspected['page_width_mm'], inspected['page_height_mm']),
+                             ('Layout', 420.0, 297.0))
+            kinds = {element['kind'] for element in inspected['elements']}
+            self.assertTrue({'text', 'legend', 'scalebar', 'north_arrow', 'map_frame'} <= kinds)
+            for element in inspected['elements']:
+                self.assertTrue({'kind', 'name', 'rect', 'visible'} <= set(element))
+            status, envelope = raw_request(host.port, 'POST', '/layout/tweak_element',
+                                           {'layout_name': 'Layout', 'element_name': 'title',
+                                            'font_name': 'SimHei', 'font_size_pt': 18.5,
+                                            'bold': True, 'italic': True, 'color_rgb': [10, 20, 30]})
+            assert_envelope(self, envelope, True)
+            status, envelope = raw_request(host.port, 'POST', '/layout/inspect', {'layout_name': 'Layout'})
+            title = next(element for element in envelope['data']['elements'] if element['name'] == 'title')
+            self.assertEqual((title['font_size_pt'], title['bold'], title['italic']), (18.5, True, True))
+            status, envelope = raw_request(host.port, 'POST', '/layout/batch_tweak',
+                                           {'layout_name': 'Layout', 'edits': [
+                                               {'match_kind': 'text', 'match_suffix': '_note',
+                                                'font_size_pt': 8.0},
+                                               {'element_name': 'legend', 'legend_columns': 2,
+                                                'legend_item_pt': 7.5}]})
+            assert_envelope(self, envelope, True)
+            batch = envelope['data']
+            self.assertEqual((batch['layout'], batch['tweaked_count']), ('Layout', 3))
+            self.assertEqual(len(batch['results']), 3)
+            self.assertEqual(batch['warnings'], [])
+            self.assertIn('legend', {item['element'] for item in batch['results']})
+            for bad in ({'edits': []},
+                        {'edits': [{'font_size_pt': 9}]},
+                        {'edits': [{'match_kind': 'text', 'element_name': 'title', 'font_size_pt': 9}]},
+                        {'edits': [{'match_kind': 'cloud', 'font_size_pt': 9}]}):
+                status, envelope = raw_request(host.port, 'POST', '/layout/batch_tweak',
+                                               dict({'layout_name': 'Layout'}, **bad))
+                self.assertEqual((status, envelope['error']['code']), (400, 'INVALID_REQUEST'))
 
             # ---- T22 style kinds: raster_stretch / polygon_hatch / markers / line labels -------
             status, envelope = raw_request(host.port, 'POST', '/layer/style',
