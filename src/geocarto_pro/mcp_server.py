@@ -5,9 +5,10 @@ T01 ``classify_engine``, T04 ``cartography_presets`` / ``map_qa_checker``, T03
 ``cloud_data_engine``, the localhost ``pro_http_bridge`` client, the T09 renderer, the T14
 original academic template library, T17 ``admin_boundary_engine``, T21
 ``spatial_evolution``, T23 ``terrain_profile`` and the T27 in-place layout inspection/editing
-endpoints.  It can be driven over stdio (``serve_stdio``) or message by message
-(``handle_json`` / ``handle_message``), which keeps the protocol fully testable with
-``io.StringIO``.
+endpoints.  The same server drives ArcGIS Pro 3.x (`GeoCartoBridge.esriAddinX`) and QGIS
+3.28-3.44+ (`geocarto_qgis.zip`) through the shared ``127.0.0.1:18765`` bridge protocol.  It can
+be driven over stdio (``serve_stdio``) or message by message (``handle_json`` /
+``handle_message``), which keeps the protocol fully testable with ``io.StringIO``.
 """
 
 import argparse
@@ -539,15 +540,17 @@ class GeoCartoMCPServer:
         )
         self.register_tool(
             'pro_bridge_status',
-            'Query the live ArcGIS Pro project, maps, layouts and active view through the '
-            'injected localhost HTTP bridge.',
+            'Query the live ArcGIS Pro 3.x or QGIS 3.28-3.44+ project, maps, layouts and active '
+            'view through the same injected loopback HTTP bridge. Tool names, arguments and '
+            'return structure are identical for both hosts (QGIS may add host/qgis_version).',
             _tool_schema({}, []),
             self._tool_pro_bridge_status,
         )
         self.register_tool(
             'pro_live_export',
-            'Export a live layout through the injected Pro bridge at 300 DPI by default. An '
-            'optional qa_spec is checked before export and blocks on QA failures. Set '
+            'Export a live layout from ArcGIS Pro 3.x or QGIS 3.28-3.44+ through the same '
+            'injected loopback bridge at 300 DPI by default; no tool switching is needed between '
+            'hosts. An optional qa_spec is checked before export and blocks on QA failures. Set '
             'return_preview=true to also return the exported PNG/JPG as an MCP image block '
             'next to the JSON text block. Publication defaults before exporting: basemap='
             '"world_hillshade_light" light-grey hillshade instead of a white island; hide '
@@ -736,12 +739,12 @@ class GeoCartoMCPServer:
             'description': 'Element name, e.g. title, legend, scalebar, north_arrow, locator_frame.'}
         self.register_tool(
             'pro_tweak_layout_element',
-            'Edit ONE existing element on a live ArcGIS Pro layout in place (POST '
-            '/layout/tweak_element) without re-assembling the page: move/resize/retext/toggle '
-            'visibility plus T27 deep-style fields for fonts, scalebar, north arrow, legend and '
-            'graticule. For several elements (e.g. six subplot headings) prefer '
-            'pro_batch_tweak_layout after pro_inspect_layout; finish with '
-            'pro_live_export(return_preview=true).',
+            'Edit ONE existing element on a live ArcGIS Pro 3.x or QGIS 3.28-3.44+ layout in '
+            'place (POST /layout/tweak_element) without re-assembling the page; the same tool '
+            'and arguments work on both hosts. Move/resize/retext/toggle visibility plus T27 '
+            'deep-style fields for fonts, scalebar, north arrow, legend and graticule. For '
+            'several elements (e.g. six subplot headings) prefer pro_batch_tweak_layout after '
+            'pro_inspect_layout; finish with pro_live_export(return_preview=true).',
             _tool_schema(tweak_properties, ['layout_name', 'element_name']),
             self._tool_pro_tweak_layout_element,
         )
@@ -779,11 +782,12 @@ class GeoCartoMCPServer:
         )
         self.register_tool(
             'pro_inspect_layout',
-            'Inspect one existing layout (or the active layout when layout_name is omitted) '
-            'before editing it, including a user-created old .aprx layout. Returns every '
-            'element\'s name, type, coordinates, font/size and the current scalebar, north-arrow, '
-            'legend and graticule parameters in one call (POST /layout/inspect). Use this first, '
-            'then pro_tweak_layout_element or pro_batch_tweak_layout, then '
+            'Inspect one existing ArcGIS Pro 3.x or QGIS 3.28-3.44+ layout (or the active layout '
+            'when layout_name is omitted) before editing it, including a user-created old .aprx '
+            '(Pro) or .qgz (QGIS) project. The same tool returns every element\'s name, type, '
+            'coordinates, font/size and the current scalebar, north-arrow, legend and graticule '
+            'parameters in one call (POST /layout/inspect). Use this first, then '
+            'pro_tweak_layout_element or pro_batch_tweak_layout, then '
             'pro_live_export(return_preview=true).',
             _tool_schema({
                 'layout_name': {'type': 'string', 'minLength': 1,
@@ -793,13 +797,13 @@ class GeoCartoMCPServer:
         )
         self.register_tool(
             'pro_batch_tweak_layout',
-            'Apply a single-transaction batch of in-place edits to an existing live layout '
-            '(POST /layout/batch_tweak). Never rebuild or re-assemble the layout. Each edit '
-            'selects elements by element_name, element_names, or match_kind + '
-            'match_prefix/match_suffix (e.g. match_kind="text", match_suffix="_heading" for six '
-            'subplot titles) and may set any position/visibility/T27 deep-style field. Inspect '
-            'first with pro_inspect_layout, then verify with '
-            'pro_live_export(return_preview=true).',
+            'Apply a single-transaction batch of in-place edits to an existing ArcGIS Pro 3.x or '
+            'QGIS 3.28-3.44+ layout (POST /layout/batch_tweak); the same tool and arguments work '
+            'on both hosts. Never rebuild or re-assemble the layout. Each edit selects elements '
+            'by element_name, element_names, or match_kind + match_prefix/match_suffix (e.g. '
+            'match_kind="text", match_suffix="_heading" for six subplot titles) and may set any '
+            'position/visibility/T27 deep-style field. Inspect first with pro_inspect_layout, '
+            'then verify with pro_live_export(return_preview=true).',
             _tool_schema({
                 'layout_name': {'type': 'string', 'minLength': 1},
                 'edits': {'type': 'array', 'minItems': 1, 'items': _element_edit_schema(),

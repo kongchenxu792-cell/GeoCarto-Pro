@@ -957,6 +957,12 @@ class MCPProtocolTests(unittest.TestCase):
         self.assertIn('deep-style', tweak_description)
         self.assertIn('pro_batch_tweak_layout', tweak_description)
         self.assertIn('return_preview', tweak_description)
+        for tool_name in ('pro_bridge_status', 'pro_live_export', 'pro_inspect_layout',
+                          'pro_tweak_layout_element', 'pro_batch_tweak_layout'):
+            description = tools[tool_name]['description']
+            self.assertIn('QGIS', description, tool_name)
+            self.assertIn('ArcGIS Pro', description, tool_name)
+        self.assertIn('qgz', tools['pro_inspect_layout']['description'])
 
     def test_unknown_method(self):
         response = rpc(self.server, 'not/a/method')
@@ -1068,6 +1074,37 @@ class MCPToolTests(unittest.TestCase):
         payload = tool_payload(self, tool_call(self.server, 'pro_bridge_status', {}))
         self.assertTrue(payload['project_open'])
         self.assertIn('maps', payload)
+
+    def test_mock_bridge_qgis_health_and_status(self):
+        with MockProBridgeServer(host='qgis') as qgis:
+            client = ProHttpBridgeClient(base_url=qgis.base_url, timeout=2.0)
+            health = client.health()
+            status = client.status()
+        self.assertEqual(health['host'], 'qgis')
+        self.assertEqual(health['qgis_version'], '3.44.9')
+        self.assertEqual(status['host'], 'qgis')
+        self.assertEqual(status['qgis_version'], '3.44.9')
+
+    def test_mock_bridge_default_health_is_unchanged(self):
+        with MockProBridgeServer() as pro:
+            health = ProHttpBridgeClient(base_url=pro.base_url, timeout=2.0).health()
+        self.assertNotIn('host', health)
+        self.assertNotIn('qgis_version', health)
+        self.assertEqual(health['pro_version'], '3.4.0')
+
+    def test_mock_bridge_rejects_unknown_host(self):
+        with self.assertRaises(ValueError):
+            MockProBridgeServer(host='qgis2')
+
+    def test_pro_bridge_status_qgis_end_to_end(self):
+        with MockProBridgeServer(host='qgis') as qgis:
+            bridge = ProHttpBridgeClient(base_url=qgis.base_url, timeout=2.0)
+            server = GeoCartoMCPServer(bridge=bridge)
+            payload = tool_payload(self, tool_call(server, 'pro_bridge_status', {}))
+        self.assertEqual(payload['host'], 'qgis')
+        self.assertEqual(payload['qgis_version'], '3.44.9')
+        self.assertTrue(payload['project_open'])
+        self.assertIn('layouts', payload)
 
     def test_initialize_agent_identity_reaches_pro_status(self):
         rpc(self.server, 'initialize', {

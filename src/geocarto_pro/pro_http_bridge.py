@@ -96,7 +96,7 @@ DEFAULT_STEP_DESCRIPTIONS = {
     '/project/save': '保存工程',
 }
 ERROR_DIAGNOSTICS = {
-    'NO_OPEN_PROJECT': 'ArcGIS Pro 尚未打开工程，请先打开 .aprx 或设置 create_project_if_missing=true。',
+    'NO_OPEN_PROJECT': 'ArcGIS Pro / QGIS 尚未打开工程或项目，请先打开 .aprx / .qgz，或设置 create_project_if_missing=true。',
     'MAP_NOT_FOUND': '目标地图不存在，请确认地图名称或先创建地图。',
     'LAYER_NOT_FOUND': '目标图层不存在，请确认图层名称或先加载数据。',
     'LAYOUT_NOT_FOUND': '目标布局不存在，请确认布局名称或先创建布局。',
@@ -107,10 +107,10 @@ ERROR_DIAGNOSTICS = {
     'EXPORT_FAILED': '版面导出失败，请检查输出路径权限、文件占用与磁盘空间。',
     'INVALID_REQUEST': '请求参数不合法，请按协议检查必填字段、类型与取值范围。',
     'INVALID_JSON': '请求体不是合法 JSON，请检查客户端序列化结果。',
-    'NOT_FOUND': '请求的端点不存在，请检查协议路径或桥接版本。',
+    'NOT_FOUND': '请求的端点不存在，请检查协议路径或桥接版本（ArcGIS Pro Add-In / QGIS 插件）。',
     'METHOD_NOT_ALLOWED': '请求方法不被该端点支持，请检查应使用 GET 还是 POST。',
-    'UNSUPPORTED_ACTION': 'ArcPy 动作不受支持，请检查 action 与 params。',
-    'MOCK_INTERNAL_ERROR': 'Mock 服务内部异常，请查看错误详情并重试。',
+    'UNSUPPORTED_ACTION': 'ArcPy / QGIS 动作不受支持，请检查 action 与 params。',
+    'MOCK_INTERNAL_ERROR': 'Mock 桥接服务内部异常，请查看错误详情并重试。',
 }
 
 
@@ -123,7 +123,7 @@ class ProBridgeError(RuntimeError):
 
 
 class BridgeNotRunningError(ProBridgeError):
-    """The ArcGIS Pro bridge process is not listening on the requested loopback port."""
+    """No GeoCarto bridge is listening: neither the ArcGIS Pro Add-In nor the QGIS plugin."""
 
     code = 'BRIDGE_NOT_RUNNING'
 
@@ -745,7 +745,17 @@ def _timed_out(reason):
 
 
 class ProHttpBridgeClient:
-    """Small synchronous client for the Localhost HTTP Pro bridge protocol.
+    """Small synchronous client for the localhost GeoCarto bridge protocol.
+
+    The same 17 endpoints and JSON envelopes are served by both hosts:
+
+    * ArcGIS Pro 3.x through ``GeoCartoBridge.esriAddinX`` (Windows);
+    * QGIS 3.28-3.44+ through the pure-Python ``geocarto_qgis.zip`` plugin
+      (Windows / macOS / Linux).
+
+    Tool names, arguments and return structures are identical, so callers never
+    need to branch on the host.  ``/health`` and ``/status`` may additionally
+    expose ``host: "qgis"`` and ``qgis_version`` for diagnostics.
 
     Parameters
     ----------
@@ -893,25 +903,29 @@ class ProHttpBridgeClient:
             reason = exc.reason
             if _timed_out(reason):
                 if not self._custom_opener and not self._listener_alive():
-                    raise BridgeNotRunningError('ArcGIS Pro bridge is not running at %s'
-                                                % self.base_url) from exc
+                    raise BridgeNotRunningError(
+                        'GeoCarto bridge (ArcGIS Pro Add-In or QGIS plugin) is not running at %s'
+                        % self.base_url) from exc
                 raise BridgeTimeoutError('Bridge request timed out after %ss: %s'
                                          % (self.timeout, url)) from exc
             if _connection_refused(reason):
-                raise BridgeNotRunningError('ArcGIS Pro bridge is not running at %s'
-                                            % self.base_url) from exc
+                raise BridgeNotRunningError(
+                    'GeoCarto bridge (ArcGIS Pro Add-In or QGIS plugin) is not running at %s'
+                    % self.base_url) from exc
             raise BridgeCommandError('Cannot reach bridge at %s: %s' % (url, reason),
                                      code='NETWORK_ERROR') from exc
         except (TimeoutError, socket.timeout) as exc:
             if not self._custom_opener and not self._listener_alive():
-                raise BridgeNotRunningError('ArcGIS Pro bridge is not running at %s'
-                                            % self.base_url) from exc
+                raise BridgeNotRunningError(
+                    'GeoCarto bridge (ArcGIS Pro Add-In or QGIS plugin) is not running at %s'
+                    % self.base_url) from exc
             raise BridgeTimeoutError('Bridge request timed out after %ss: %s'
                                      % (self.timeout, url)) from exc
         except OSError as exc:
             if _connection_refused(exc):
-                raise BridgeNotRunningError('ArcGIS Pro bridge is not running at %s'
-                                            % self.base_url) from exc
+                raise BridgeNotRunningError(
+                    'GeoCarto bridge (ArcGIS Pro Add-In or QGIS plugin) is not running at %s'
+                    % self.base_url) from exc
             raise BridgeCommandError('Network error talking to %s: %s' % (url, exc),
                                      code='NETWORK_ERROR') from exc
         return self._parse_body(body, status)
@@ -1540,14 +1554,17 @@ def _multipanel_mock_elements(body, panels):
 
 
 class MockProBridgeServer:
-    """Real localhost HTTP mock for the fourteen live Pro bridge endpoints.
+    """Real localhost HTTP mock for the seventeen live GeoCarto bridge endpoints.
+
+    It emulates either host with the same 17-endpoint protocol: the ArcGIS Pro
+    Add-In or the QGIS plugin.
 
     Parameters
     ----------
     token : str | None
         When set, requests must carry the same ``X-Bridge-Token`` header.
     project_open : bool
-        Initial project state.  ``False`` models Pro sitting on its start page.
+        Initial project state.  ``False`` models Pro/QGIS sitting on its start page.
     delay : float
         Artificial delay (seconds) before every response, for timeout tests.
     delays : dict | None
@@ -1561,6 +1578,9 @@ class MockProBridgeServer:
         'message': '...', 'raw_body': 'not json'}}`` or ``(status, code, message)``.
     write_output : bool
         Write a tiny placeholder file for ``/layout/export`` (default True).
+    host : str
+        ``"arcgis_pro"`` (default) or ``"qgis"``.  QGIS mode additionally returns
+        ``host``/``qgis_version`` in ``/health`` and ``/status``.
 
     The context manager starts a daemon ``ThreadingHTTPServer`` on ``127.0.0.1:0`` and on exit
     shuts the server down, closes the listening socket and waits for active handlers to finish.
@@ -1570,9 +1590,12 @@ class MockProBridgeServer:
                  fail_endpoint=None, fail_status=500, fail_code='MOCK_FAILURE',
                  fail_message='Injected mock bridge failure', delays=None, failures=None,
                  write_output=True, maps=None, layouts=None, active_view=None,
-                 delay_seconds=None, failure_code=None, failure_message=None, fail_path=None):
+                 delay_seconds=None, failure_code=None, failure_message=None, fail_path=None,
+                 host='arcgis_pro'):
         if token is not None and not isinstance(token, str):
             raise ValueError('token must be a string or None')
+        if host not in ('arcgis_pro', 'qgis'):
+            raise ValueError('host must be "arcgis_pro" or "qgis"')
         if not isinstance(project_open, bool):
             raise ValueError('project_open must be a boolean')
         if delays is not None and not isinstance(delays, dict):
@@ -1592,6 +1615,7 @@ class MockProBridgeServer:
             return '/%s' % text.lstrip('/') if text else None
 
         self.token = token
+        self.host = host
         self.project_open = project_open
         self.aprx_path = aprx_path
         self.delay = float(effective_delay)
@@ -1947,8 +1971,12 @@ class MockProBridgeServer:
 
     # --- endpoint state ----------------------------------------------------------------------
     def _health(self):
-        return {'status': 'ok', 'api_version': BRIDGE_API_VERSION, 'pro_version': '3.4.0',
+        data = {'status': 'ok', 'api_version': BRIDGE_API_VERSION, 'pro_version': '3.4.0',
                 'addin_version': '0.1.0', 'project_open': self.project_open}
+        if self.host == 'qgis':
+            data['host'] = 'qgis'
+            data['qgis_version'] = '3.44.9'
+        return data
 
     def _status(self):
         with self._lock:
@@ -1964,6 +1992,9 @@ class MockProBridgeServer:
             data['last_agent_seen'] = self._last_agent_seen
             data['current_activity'] = (dict(self._current_activity)
                                         if self._current_activity else None)
+        if self.host == 'qgis':
+            data['host'] = 'qgis'
+            data['qgis_version'] = '3.44.9'
         return data
 
     def _require_project(self):
