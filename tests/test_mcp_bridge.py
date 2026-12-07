@@ -1406,6 +1406,62 @@ class MCPToolTests(unittest.TestCase):
         self.assertTrue(payload['card'])
         self.assertEqual(payload['rect'], [280.0, 210.0, 100.0, 36.0])
 
+    def test_inplace_edit_workflow_against_real_mock_bridge(self):
+        """End-to-end MCP -> ProHttpBridgeClient -> MockProBridgeServer in-place layout editing."""
+        self.bridge.create_map('M_batch')
+        self.bridge.create_layout('L_six', 420.0, 297.0)
+        panels = [
+            {
+                'name': 'panel_%d' % idx,
+                'map_name': 'M_batch',
+                'heading': '(%s) Panel %d' % (chr(96 + idx), idx),
+                'rect': [20.0 + ((idx - 1) % 3) * 125.0,
+                         155.0 if idx <= 3 else 50.0, 115.0, 90.0],
+            }
+            for idx in range(1, 7)
+        ]
+        self.bridge.assemble_multipanel_layout(
+            'L_six', panels, title='Six-Panel Test',
+            legends=[{'name': 'legend', 'map_frame_name': 'panel_1',
+                      'rect': [20.0, 12.0, 180.0, 28.0], 'columns': 2}],
+            scalebars=[{'name': 'scalebar', 'map_frame_name': 'panel_1',
+                        'rect': [220.0, 14.0, 90.0, 14.0]}],
+        )
+        inspected = tool_payload(self, tool_call(self.server, 'pro_inspect_layout', {
+            'layout_name': 'L_six',
+        }))
+        self.assertEqual(inspected['layout'], 'L_six')
+        names = {el['name'] for el in inspected['elements']}
+        for idx in range(1, 7):
+            self.assertIn('panel_%d_heading' % idx, names)
+        self.assertIn('scalebar', names)
+        self.assertIn('legend', names)
+
+        batched = tool_payload(self, tool_call(self.server, 'pro_batch_tweak_layout', {
+            'layout_name': 'L_six',
+            'edits': [
+                {'match_kind': 'text', 'match_suffix': '_heading',
+                 'font_name': 'Times New Roman', 'font_size_pt': 12.0, 'bold': True},
+                {'element_name': 'scalebar', 'scalebar_style': 'double_line',
+                 'scalebar_divisions': 5},
+                {'element_name': 'legend', 'legend_columns': 3, 'legend_item_pt': 8.5},
+            ],
+        }))
+        self.assertEqual(batched['layout'], 'L_six')
+        self.assertEqual(batched['tweaked_count'], 8)
+
+        after = tool_payload(self, tool_call(self.server, 'pro_inspect_layout', {
+            'layout_name': 'L_six',
+        }))
+        by_name = {el['name']: el for el in after['elements']}
+        for idx in range(1, 7):
+            heading = by_name['panel_%d_heading' % idx]
+            self.assertEqual(heading['font_name'], 'Times New Roman')
+            self.assertAlmostEqual(heading['font_size_pt'], 12.0, places=3)
+            self.assertTrue(heading['bold'])
+        self.assertEqual(by_name['scalebar']['divisions'], 5)
+        self.assertEqual(by_name['legend']['columns'], 3)
+
     def test_pro_tweak_layout_element_tool(self):
         self.bridge.create_map('M_tweak')
         self.bridge.assemble_academic_layout(

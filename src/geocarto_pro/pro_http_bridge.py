@@ -1509,8 +1509,14 @@ def _multipanel_mock_elements(body, panels):
     elements = {}
     for index, panel in enumerate(panels):
         name = (panel.get('name') if isinstance(panel, dict) else None) or 'panel_%d' % (index + 1)
-        elements[name] = _mock_element(panel.get('rect') if isinstance(panel, dict) else None, 100.0, 80.0,
-                                       kind='map_frame')
+        rect = panel.get('rect') if isinstance(panel, dict) else None
+        elements[name] = _mock_element(rect, 100.0, 80.0, kind='map_frame')
+        heading = panel.get('heading') if isinstance(panel, dict) else None
+        if isinstance(heading, str) and heading.strip():
+            hx = float(rect[0]) if isinstance(rect, (list, tuple)) and len(rect) == 4 else 10.0
+            hy = (float(rect[1]) + float(rect[3]) + 3.0) if isinstance(rect, (list, tuple)) and len(rect) == 4 else 95.0
+            elements[name + '_heading'] = _mock_element(
+                [hx, hy, 50.0, 8.0], text=heading.strip(), is_text=True, kind='text')
     for item in body.get('legends') or []:
         if not isinstance(item, dict):
             continue
