@@ -1,12 +1,19 @@
 # GeoCarto-Pro — Universal AI Agent Guide (`AGENT_SKILL.md`)
 
 Use this guide whenever an AI Agent (Claude Code, Cursor, Codex, Antigravity, Trae, Windsurf,
-Cline, Cherry Studio, or any custom MCP/HTTP agent) drives **ArcGIS Pro 3.x** through the
-**GeoCarto-Pro** loopback HTTP Add-In (`GeoCartoBridge v0.7.0`) and MCP server.
+Cline, Cherry Studio, or any custom MCP/HTTP agent) drives **ArcGIS Pro 3.x** (Windows) or
+**QGIS 3.28–3.44+** (Windows / macOS / Linux) through the **GeoCarto-Pro** loopback bridge and
+MCP server. Both hosts expose the **same 22 MCP tools** on the same `127.0.0.1:18765` port with
+identical arguments and return structures — no tool switching is needed.
 
 ---
 
-## 1. Quick Setup on Any Windows Machine with ArcGIS Pro 3.3 – 3.7
+## 1. Quick Setup: ArcGIS Pro 3.3–3.7 (Windows) or QGIS 3.28–3.44+ (Win / macOS / Linux)
+
+| Host | Install | Bridge |
+|---|---|---|
+| **ArcGIS Pro 3.3–3.7** | `GeoCartoBridge.esriAddinX` from Releases (or `geocarto_addin/build_addin.ps1`) | `127.0.0.1:18765` |
+| **QGIS 3.28–3.44+** | `geocarto_qgis.zip` from Releases → QGIS **Plugins → Manage and Install Plugins → Install from ZIP** | `127.0.0.1:18765` |
 
 ### Step 1: Install the ArcGIS Pro Add-In (`GeoCartoBridge.esriAddinX`)
 - **ArcGIS Pro 3.7**: Download `GeoCartoBridge.esriAddinX` from the repository's GitHub Releases
@@ -21,16 +28,34 @@ Cline, Cherry Studio, or any custom MCP/HTTP agent) drives **ArcGIS Pro 3.x** th
 - Open any ArcGIS Pro project and click **Add-In -> GeoCarto HTTP Bridge** to open the live WPF
   monitor console (green indicator at `http://127.0.0.1:18765/`).
 
+### Step 1b: Install the QGIS Plugin (`geocarto_qgis.zip`)
+- Download `geocarto_qgis.zip` from the repository's GitHub Releases.
+- In QGIS 3.28–3.44+: **Plugins → Manage and Install Plugins → Install from ZIP**, choose the
+  downloaded zip, enable **GeoCarto QGIS Bridge**, then open its panel (the bridge listens on the
+  same `127.0.0.1:18765` port as the Pro Add-In). No ArcGIS Pro, ArcPy, or private Esri license is
+  required.
+- macOS/Linux QGIS builds use the same zip; the plugin is pure Python and reuses the identical
+  17-endpoint HTTP protocol.
+
 ### Step 2: Connect Your AI Agent via MCP (Recommended)
-Add this server entry to your client's MCP configuration (replace `<REPO_PATH>` with your cloned
-`GeoCarto-Pro` folder and adjust the ArcGIS Pro Python path if installed elsewhere):
+Generate the client config with automatic host detection (ArcGIS Pro → QGIS → current Python):
+
+```powershell
+python scripts/setup_mcp.py --host auto
+# Force one host:
+python scripts/setup_mcp.py --host pro
+python scripts/setup_mcp.py --host qgis --write <MCP_JSON_PATH>
+```
+
+The generator prints `Detected Host: arcgis_pro | qgis | generic` and the exact interpreter it
+selected. It writes a ready-to-paste `mcpServers` block, e.g.:
 
 ```json
 {
   "mcpServers": {
     "geocarto-pro": {
-      "command": "C:\\Program Files\\ArcGIS\\Pro\\bin\\Python\\envs\\arcgispro-py3\\python.exe",
-      "args": ["<REPO_PATH>\\scripts\\mcp_server.py"],
+      "command": "<DETECTED_PYTHON>",
+      "args": ["<REPO_PATH>/scripts/mcp_server.py"],
       "env": {
         "GEOCARTO_BRIDGE_PORT": "18765"
       }
@@ -39,11 +64,11 @@ Add this server entry to your client's MCP configuration (replace `<REPO_PATH>` 
 }
 ```
 
-If you protect the bridge with a shared secret, set `GEOCARTO_BRIDGE_TOKEN` in both the Windows
-environment (before starting ArcGIS Pro) and the MCP `env` block above.
+If you protect the bridge with a shared secret, set `GEOCARTO_BRIDGE_TOKEN` in both the host
+environment (before starting ArcGIS Pro / QGIS) and the MCP `env` block above.
 
-### Step 3: Cross-Machine Connection (Agent on Machine A, ArcGIS Pro on Machine B)
-For security, `GeoCartoBridge` listens **only** on loopback (`127.0.0.1`). To drive Pro on another
+### Step 3: Cross-Machine Connection (Agent on Machine A, Pro/QGIS on Machine B)
+For security, the bridge listens **only** on loopback (`127.0.0.1`). To drive the host on another
 machine safely, set `GEOCARTO_BRIDGE_TOKEN` on Machine B and open an SSH local port forward from
 Machine A:
 
@@ -57,7 +82,7 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 
 | Tool | Purpose |
 |---|---|
-| `pro_bridge_status` | Verify ArcGIS Pro is open, inspect maps/layouts/telemetry |
+| `pro_bridge_status` | Verify ArcGIS Pro 3.x or QGIS 3.28–3.44+ is open; inspect maps/layouts/telemetry (QGIS adds `host`/`qgis_version`) |
 | `discover_local_data` | Scan `GEOCARTO_DATA_ROOT` (offline local DEM/CLCD/WorldPop/admin) & `GEOCARTO_COG_CATALOG` (domestic OSS/COS COG) for VPN-free workflows |
 | `fetch_admin_boundary` | Resolve Chinese province/city/county study-area boundaries without a VPN: explicit `local_path` -> deterministic local cache -> Aliyun DataV GeoAtlas; export GeoJSON/Shapefile/GeoPackage in WGS84, CGCS2000, China Albers or Asia LCC |
 | `analyze_spatiotemporal_evolution` | Pure-NumPy multi-period spatial evolution analysis (multi-year rasters or weighted points): expansion ratios, weighted centroid migration tracks, 72-vertex 1σ Standard Deviational Ellipses (SDE), and separable 2D Gaussian KDE |
@@ -73,28 +98,33 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 | `run_map_qa` | Run 12 publication & cartographic compliance QA rules before export |
 | `cloud_cache_stats` | Inspect local STAC/COG raster hot cache |
 | `render_academic_map` | End-to-end plan or live 8-step academic map assembly (supports `auto_basemap=true` + auto Multiply hillshade blending) |
-| `pro_live_export` | QA-gated 300 DPI PNG/PDF export from live ArcGIS Pro (set `return_preview=true` to return an MCP multimodal `image` block for visual self-inspection) |
-| `pro_tweak_layout_element` | Edit one existing element in place without re-assembling: move/resize/retext/visibility plus T27 deep style (`font_name`, `font_size_pt`, `bold`, `italic`, `color_rgb`, `scalebar_style`, `north_arrow_style`, legend and graticule fields) |
-| `pro_inspect_layout` | Inspect one existing layout (or the active layout) before editing — including user-created old `.aprx` layouts — and return every element's name/type/coordinates/font/size plus scalebar, north-arrow, legend and graticule parameters |
-| `pro_batch_tweak_layout` | Single-transaction in-place batch edit of an existing layout; selectors `element_name` / `element_names` / `match_kind`+`match_prefix`+`match_suffix`, all position/visibility/style fields, never rebuild |
+| `pro_live_export` | QA-gated 300 DPI PNG/PDF export from ArcGIS Pro 3.x or QGIS 3.28–3.44+ (same tool/arguments; set `return_preview=true` for an MCP multimodal `image` block) |
+| `pro_tweak_layout_element` | Edit one existing element in place on ArcGIS Pro 3.x or QGIS 3.28–3.44+ without re-assembling: move/resize/retext/visibility plus T27 deep style (`font_name`, `font_size_pt`, `bold`, `italic`, `color_rgb`, `scalebar_style`, `north_arrow_style`, legend and graticule fields) |
+| `pro_inspect_layout` | Inspect one existing layout (or the active layout) before editing — including user-created old `.aprx` / `.qgz` projects — on ArcGIS Pro or QGIS; returns every element's name/type/coordinates/font/size plus scalebar, north-arrow, legend and graticule parameters |
+| `pro_batch_tweak_layout` | Single-transaction in-place batch edit on ArcGIS Pro or QGIS; selectors `element_name` / `element_names` / `match_kind`+`match_prefix`+`match_suffix`, all position/visibility/style fields, never rebuild |
 | `generate_terrain_profile` | Publication-grade A-A' terrain profile from a DEM GeoTIFF or offline arrays: relief/ascent statistics, `compact=True` 80%+ plot area, 8–10 pt print typography, `hypsometric`/`nature_hypsometric` colours, circular white `A`/`A'` capsules, SVG (no dependencies) and 300-DPI PNG |
 | `pro_add_layout_picture` | Insert a local PNG/JPG profile or chart into a live layout at exact `[x, y, w, h]` mm coordinates, with an optional white card frame |
 
+> **Host-agnostic:** the same 22 MCP tools, arguments and return payloads drive both hosts. Only
+> the installed bridge differs (`GeoCartoBridge.esriAddinX` for ArcGIS Pro, `geocarto_qgis.zip` for
+> QGIS); switch hosts without changing the MCP config tool list.
+
 ---
 
-## 3. Direct Localhost HTTP API (13 Endpoints)
+## 3. Direct Localhost HTTP API (17 Endpoints, Same for Pro and QGIS)
 
 Agents without MCP support can call `http://127.0.0.1:18765` directly (or via
-`scripts/pro_http_bridge.py` `ProHttpBridgeClient`):
+`scripts/pro_http_bridge.py` `ProHttpBridgeClient`). Both the ArcGIS Pro Add-In and the QGIS
+plugin serve this identical protocol and envelope shape:
 
 - `GET /health`, `GET /status`
 - `POST /project/ensure`, `POST /project/save`
 - `POST /map/create`, `POST /map/add_layer` (supports `position: "top" | "bottom"`, `transparency`, `blend_mode`)
 - `POST /layer/style` (7 native CIM renderers: `raster_classify`, `raster_unique`, `polygon_outline`, `polygon_unique`, `polygon_graduated`, `point_symbol`, `line_symbol`)
 - `POST /layout/create` (supports `.pagx` import via `template_pagx`)
-- `POST /layout/assemble_academic` (single-panel journal layout + `north_arrow_style`, `south_sea_map_name`, `connector_lines`)
-- `POST /layout/assemble_multipanel` (multi-panel triple/pair/small-multiples with outer-edge graticules & multi-column legends)
-- `POST /layout/save_template` (`.pagx` export), `POST /layout/export` (300 DPI PNG/PDF), `POST /arcpy/run`
+- `POST /layout/assemble_academic`, `POST /layout/assemble_multipanel`
+- `POST /layout/inspect`, `POST /layout/tweak_element`, `POST /layout/batch_tweak`, `POST /layout/add_picture`
+- `POST /layout/save_template`, `POST /layout/export` (300 DPI PNG/PDF), `POST /arcpy/run`
 
 ---
 
@@ -254,7 +284,7 @@ replace that review.
 
 ---
 
-## 8. 已有布局原地精修与旧 `.aprx` 接管规范
+## 8. 已有布局原地精修与旧 `.aprx` / `.qgz` 接管规范
 
 当用户对**已有出图**提出局部微调需求——“把 6 个标题字号都调大”“比例尺换 double_line”
 “图例改 3 列、字号大一点”“全图字体换成 Times New Roman”“标题往下挪 2 mm”——
@@ -264,8 +294,8 @@ replace that review.
 ### 8.1 标准三步闭环
 
 1. **`pro_inspect_layout(layout_name=...)`** — 先透视所有元素名、类型、坐标、字体字号，
-   以及比例尺 / 图例 / 指北针 / 经纬网的当前参数。用户自己手工创建的旧 `.aprx` 布局
-   同样先 inspect，不重建；省略 `layout_name` 时检查当前活动布局。
+   以及比例尺 / 图例 / 指北针 / 经纬网的当前参数。用户自己手工创建的旧 `.aprx`（Pro）或
+   `.qgz`（QGIS）布局同样先 inspect，不重建；省略 `layout_name` 时检查当前活动布局。
 2. **`pro_batch_tweak_layout(layout_name, edits=[...])`** — 单事务批量改完；只改一个元素时
    也可用 `pro_tweak_layout_element`。选择器三选一：
    - `element_name`：精确命中单个元素；
@@ -310,6 +340,7 @@ replace that review.
 
 - 新样式字段只有在调用方传入非 `null` 值时才透传；旧版 bridge 的基本移动 / 改字调用
   保持 100% 兼容，不会因未合入 T27 而报错。
-- 不要修改 `.aprx` 中已有的元素名；`pro_inspect_layout` 返回的名称就是批量选择器的依据。
+- 不要修改 `.aprx` / `.qgz` 中已有的元素名；`pro_inspect_layout` 返回的名称就是批量选择器
+  的依据。ArcGIS Pro 与 QGIS 使用同一套工具名、参数和返回结构，无需切换 MCP 配置。
 - 若 inspect 发现目标元素名与预期不符，先修正选择器或改用 `element_names`，不要重建布局。
 - 只有用户明确要求“重画 / 换版式 / 换模板 / 从零开始”时，才回到 render / assemble 流程。
