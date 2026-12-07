@@ -18,7 +18,6 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsFillSymbol,
     QgsGraduatedSymbolRenderer,
-    QgsGraduatedSymbolRenderer,
     QgsLayerTreeGroup,
     QgsLayoutExporter,
     QgsLayoutItemLabel,
@@ -31,6 +30,7 @@ from qgis.core import (
     QgsLayoutMeasurement,
     QgsLayoutPoint,
     QgsLayoutSize,
+    QgsLegendRenderer,
     QgsLegendStyle,
     QgsLinePatternFillSymbolLayer,
     QgsLineSymbol,
@@ -424,19 +424,25 @@ class QgisOperations:
                 except Exception:
                     pass
             layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-            if payload.get("label_field"):
-                self._apply_line_labels(layer, payload)
         else:
             symbol = QgsSymbol.defaultSymbol(geometry)
             if symbol is not None:
                 layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+        if payload.get("label_field"):
+            self._apply_vector_labels(layer, payload, geometry)
+        elif kind in ("polygon_outline", "polygon_unique", "polygon_graduated",
+                      "polygon_hatch", "point_symbol", "line_symbol"):
+            layer.setLabelsEnabled(False)
 
-    def _apply_line_labels(self, layer, payload: Dict[str, Any]) -> None:
+    def _apply_vector_labels(self, layer, payload: Dict[str, Any], geometry: int = 1) -> None:
         settings = QgsPalLayerSettings()
         settings.fieldName = str(payload.get("label_field"))
         settings.enabled = True
         try:
-            settings.placement = QgsPalLayerSettings.Line
+            if geometry == 1:
+                settings.placement = QgsPalLayerSettings.Line
+            elif geometry == 2:
+                settings.placement = QgsPalLayerSettings.OverPoint
         except Exception:
             pass
         fmt = QgsTextFormat()
@@ -444,7 +450,7 @@ class QgisOperations:
         font.setPointSizeF(float(payload.get("label_size_pt") or 9.5))
         fmt.setFont(font)
         fmt.setSize(float(payload.get("label_size_pt") or 9.5))
-        fmt.setColor(_qcolor(payload.get("label_color_rgb") or [25, 55, 90]))
+        fmt.setColor(_qcolor(payload.get("label_color_rgb") or [25, 40, 55]))
         buffer = QgsTextBufferSettings()
         buffer.setEnabled(True)
         buffer.setSize(0.9)
@@ -484,6 +490,9 @@ class QgisOperations:
         item.setId(name)
         layout.addLayoutItem(item)
         _set_layout_rect(item, rect)
+        item.setFrameEnabled(True)
+        item.setFrameStrokeColor(QColor(35, 35, 35))
+        item.setFrameStrokeWidth(QgsLayoutMeasurement(0.35, QgsUnitTypes.LayoutMillimeters))
         item.setLayers(list(layers))
         item.setKeepLayerSet(True)
         if extent:
@@ -495,17 +504,54 @@ class QgisOperations:
                 if layer is not None and layer.isValid() and layer.extent() is not None:
                     union.combineExtentWith(layer.extent())
             if not union.isEmpty():
+                pad_x = union.width() * 0.04
+                pad_y = union.height() * 0.04
+                union = QgsRectangle(union.xMinimum() - pad_x, union.yMinimum() - pad_y,
+                                     union.xMaximum() + pad_x, union.yMaximum() + pad_y)
                 item.setExtent(union)
         return item
 
-    def _add_grid(self, map_item: QgsLayoutItemMap, interval: float = 5.0,
+    def _add_grid(self, map_item: QgsLayoutItemMap, interval: Optional[float] = None,
                   style_enabled: bool = True) -> QgsLayoutItemMapGrid:
         grid = QgsLayoutItemMapGrid("Graticule", map_item)
         grid.setEnabled(bool(style_enabled))
+        try:
+            grid.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        except Exception:
+            pass
+        if interval is None:
+            ext = map_item.extent()
+            span = max(ext.width(), ext.height()) if ext and not ext.isEmpty() else 10.0
+            if span > 180.0:
+                span = 5.0
+            target = span / 4.5
+            interval = 2.0
+            for step in (0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0):
+                if step >= target:
+                    interval = step
+                    break
         grid.setIntervalX(float(interval))
         grid.setIntervalY(float(interval))
         try:
             grid.setStyle(QgsLayoutItemMapGrid.FrameAnnotationsOnly)
+            grid.setFrameStyle(QgsLayoutItemMapGrid.ExteriorTicks)
+            grid.setFrameWidth(1.5)
+            grid.setFramePenSize(0.35)
+            grid.setAnnotationEnabled(True)
+            grid.setAnnotationPrecision(0)
+            grid.setAnnotationFrameDistance(1.2)
+            for fmt_name in ("DecimalWithSuffix", "DegreeMinuteSecondSuffix"):
+                fmt_enum = getattr(QgsLayoutItemMapGrid, fmt_name, None)
+                if fmt_enum is not None:
+                    grid.setAnnotationFormat(fmt_enum)
+                    break
+            font = QFont("Times New Roman")
+            font.setPointSizeF(8.0)
+            fmt = QgsTextFormat()
+            fmt.setFont(font)
+            fmt.setSize(8.0)
+            fmt.setColor(QColor(35, 35, 35))
+            grid.setAnnotationTextFormat(fmt)
         except Exception:
             pass
         map_item.grids().addGrid(grid)
@@ -541,6 +587,11 @@ class QgisOperations:
         legend.setLinkedMap(map_item)
         legend.setTitle(title)
         legend.setColumnCount(max(1, int(columns)))
+        legend.setBackgroundEnabled(True)
+        legend.setBackgroundColor(QColor(255, 255, 255, 240))
+        legend.setFrameEnabled(True)
+        legend.setFrameStrokeColor(QColor(90, 90, 90))
+        legend.setFrameStrokeWidth(QgsLayoutMeasurement(0.3, QgsUnitTypes.LayoutMillimeters))
         font = QFont("SimSun")
         font.setPointSizeF(float(item_pt))
         legend.setStyleFont(QgsLegendStyle.SymbolLabel, font)
@@ -548,16 +599,25 @@ class QgisOperations:
         title_font.setPointSizeF(float(item_pt) + 2.0)
         legend.setStyleFont(QgsLegendStyle.Title, title_font)
         excluded_names = set(excluded or [])
-        if excluded_names:
-            try:
-                model = legend.model()
-                root = model.rootGroup()
-                for layer in list(self._project().mapLayers().values()):
-                    if layer.name() in excluded_names:
-                        root.removeLayer(layer)
-                legend.setAutoUpdateModel(False)
-            except Exception:
-                pass
+        allowed_ids = {layer.id() for layer in (map_item.layers() or []) if layer is not None}
+        try:
+            legend.setAutoUpdateModel(False)
+            model = legend.model()
+            root = model.rootGroup()
+            for child in list(root.children()):
+                if isinstance(child, QgsLayerTreeGroup):
+                    QgsLegendRenderer.setNodeLegendStyle(child, QgsLegendStyle.Hidden)
+                    for lyr_node in list(child.findLayers()):
+                        lyr = lyr_node.layer()
+                        if lyr is None or (allowed_ids and lyr.id() not in allowed_ids) or lyr.name() in excluded_names:
+                            parent = lyr_node.parent()
+                            if parent is not None:
+                                parent.removeChildNode(lyr_node)
+                    if not child.findLayers():
+                        root.removeChildNode(child)
+            legend.adjustBoxSize()
+        except Exception:
+            pass
         return legend
 
     def _add_scalebar(self, layout, name: str, map_item: QgsLayoutItemMap,
@@ -569,14 +629,25 @@ class QgisOperations:
         _set_layout_rect(bar, rect)
         bar.setLinkedMap(map_item)
         bar.setStyle("Single Box")
-        bar.setUnits(QgsUnitTypes.DistanceKilometers if unit == "kilometers"
-                     else QgsUnitTypes.DistanceMeters)
+        dist_unit = QgsUnitTypes.DistanceKilometers if unit == "kilometers" else QgsUnitTypes.DistanceMeters
+        bar.setUnits(dist_unit)
+        bar.setUnitLabel("km" if unit == "kilometers" else "m")
         bar.setNumberOfSegments(max(1, int(divisions)))
         bar.setNumberOfSegmentsLeft(0)
         try:
+            from qgis.core import QgsScaleBarSettings
+            bar.setHeight(2.8)
             bar.setNumberOfSubdivisions(max(0, int(subdivisions)))
+            bar.setSegmentSizeMode(QgsScaleBarSettings.SegmentSizeFitWidth)
+            bar.setMinimumBarWidth(max(18.0, float(rect[2]) * 0.55))
+            bar.setMaximumBarWidth(max(30.0, float(rect[2]) * 0.92))
+            bar.update()
         except Exception:
-            pass
+            try:
+                bar.applyDefaultSize(dist_unit)
+                bar.update()
+            except Exception:
+                pass
         return bar
 
     def _add_north_arrow(self, layout, name: str, rect: Sequence[float],
@@ -586,6 +657,10 @@ class QgisOperations:
         picture.setId(name)
         layout.addLayoutItem(picture)
         _set_layout_rect(picture, rect)
+        try:
+            picture.setResizeMode(QgsLayoutItemPicture.Zoom)
+        except Exception:
+            pass
         picture.setPicturePath(str(asset))
         return picture
 
