@@ -51,8 +51,15 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## 下一阶段规划（v0.7.0 候选方向）
+## v0.7.0 Sprint（T27 / T28 已有布局透视、指哪打哪原地热修与单事务批量编辑 · **已验收发版 `v0.7.0`**）
 
-1. **活 UI 实机演示动图（GIF / 短视频脚本）**与一键示例工程模板；
-2. **多源专题数据智能适配器**（气象站点插值、NDVI/夜间灯光时间序列）；
+- **T27（`code-buddy` + 中枢实机精修 · 已合入）**：新增 `geocarto_addin/LayoutEditEngine.cs` 与第 **16/17 个 HTTP 端点**（`POST /layout/inspect`、`POST /layout/batch_tweak`），深度升级 `POST /layout/tweak_element` 支持文本字体/字号/粗斜体/颜色、比例尺/指北针原地等位热替换（原生 `LinearUnit` 单位与 `UnitLabel` 保持）、图例列数/标题/字号/色块/剔除项与经纬网字号/间隔原地热修；实机在 ArcGIS Pro 3.7 六面板旧工程上 **449.8 ms 单事务改完 11 个元素**。
+- **T28（`dsh` · 已合入）**：注册第 **21 号 `pro_inspect_layout`**、第 **22 号 `pro_batch_tweak_layout`**，升级第 18 号 `pro_tweak_layout_element`，并在 `AGENT_SKILL.md` 固化「已有布局小改绝不重头重出」与旧 `.aprx` 接管规范。
+
+---
+
+## 下一阶段规划（v0.8.0 候选方向）
+
+1. **按图层热改地图内部标注与专题符号**（支持对已有旧 `.aprx` 地图里的单个图层一句换色带/改标注字号）；
+2. **多源专题数据智能适配器**（气象站点插值、NDVI/夜间灯光时间序列、土地利用转移矩阵）；
 3. **可选极简 PyQGIS 跨平台 MVP 评估**。

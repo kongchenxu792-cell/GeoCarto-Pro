@@ -30,7 +30,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>GeoCartoBridge</AssemblyName>
     <RootNamespace>GeoCartoBridge</RootNamespace>
-    <Version>0.6.0</Version>
+    <Version>0.7.0</Version>
     <Authors>kongchenxu792-cell</Authors>
     <Company>GeoCarto-Pro (kongchenxu792-cell)</Company>
     <Product>GeoCarto HTTP Bridge</Product>

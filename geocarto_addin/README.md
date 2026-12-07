@@ -5,7 +5,7 @@ HTTP 服务，把"在当前打开的 Pro 界面里实时建模、随时用鼠标
 （`scripts/pro_http_bridge.py` 的 `ProHttpBridgeClient`）与 MCP Server。
 
 - 命名空间：`GeoCartoBridge`，独立自研架构，基于标准 Localhost HTTP + JSON 信封通信。
-- 协议：与 `pro_http_bridge.py` 的端点、统一 JSON 信封和错误码逐条对齐；v0.6.0 提供 **15 个端点**
+- 协议：与 `pro_http_bridge.py` 的端点、统一 JSON 信封和错误码逐条对齐；v0.7.0 提供 **17 个端点**（新增 `POST /layout/inspect` 与 `POST /layout/batch_tweak`）
   与 9 类原生 CIM 图层符号化（含空间统计冷热点/LISA、GWR 分级面、分级水系、驻地点符号与多图框学术版面）。
 - 依赖：只有 .NET 内置库（`HttpListener`、`System.Text.Json`、`CryptographicOperations`）和本机 ArcGIS Pro
   自带的官方 SDK 程序集（编译期引用，`Private=false`，不随包分发）。
