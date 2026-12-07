@@ -62,6 +62,60 @@ class ImageWritingBridge:
                 'output_path': output_path, 'dpi': int(dpi)}
 
 
+class LayoutEditBridge:
+    """T27-contract bridge double for inspect / single tweak / batch tweak tests."""
+
+    def __init__(self):
+        self.calls = []
+
+    def inspect_layout(self, layout_name=None):
+        self.calls.append(('inspect', layout_name))
+        return {
+            'layout': layout_name or 'ActiveLayout',
+            'element_count': 3,
+            'elements': [
+                {'name': 'title_1', 'kind': 'text', 'x_mm': 10.0, 'y_mm': 12.0,
+                 'width_mm': 120.0, 'height_mm': 14.0, 'font_name': 'Arial',
+                 'font_size_pt': 18.0},
+                {'name': 'scalebar_1', 'kind': 'scalebar', 'style': 'alternating',
+                 'unit': 'kilometers', 'divisions': 4, 'subdivisions': 2},
+                {'name': 'legend', 'kind': 'legend', 'columns': 1,
+                 'title': '图例', 'item_pt': 9.0},
+            ],
+        }
+
+    def tweak_layout_element(self, layout_name, element_name, **kwargs):
+        self.calls.append(('tweak', layout_name, element_name, dict(kwargs)))
+        return {'tweaked': True, 'layout': layout_name, 'element': element_name,
+                'applied': dict(kwargs)}
+
+    def batch_tweak_layout(self, layout_name, edits):
+        self.calls.append(('batch', layout_name, [dict(edit) for edit in edits]))
+        return {
+            'tweaked': True,
+            'layout': layout_name,
+            'count': len(edits),
+            'results': [{'index': index, 'matched': 1, 'applied': dict(edit)}
+                        for index, edit in enumerate(edits)],
+        }
+
+
+class LegacyTweakBridge:
+    """Pre-T27 bridge signature: only basic move/text kwargs, no style kwargs."""
+
+    def __init__(self):
+        self.calls = []
+
+    def tweak_layout_element(self, layout_name, element_name, dx_mm=None, dy_mm=None,
+                             x_mm=None, y_mm=None, width_mm=None, height_mm=None,
+                             text=None, visible=None, include_background=True):
+        self.calls.append({
+            'layout_name': layout_name, 'element_name': element_name,
+            'dx_mm': dx_mm, 'text': text, 'include_background': include_background,
+        })
+        return {'tweaked': True, 'layout': layout_name, 'element': element_name}
+
+
 
 def free_port():
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -786,9 +840,9 @@ class MCPProtocolTests(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(rpc(self.server, 'ping')['result'], {})
 
-    def test_tools_list_contains_twenty_tools(self):
+    def test_tools_list_contains_twenty_two_tools(self):
         tools = rpc(self.server, 'tools/list')['result']['tools']
-        self.assertEqual(len(tools), 20)
+        self.assertEqual(len(tools), 22)
         self.assertEqual([tool['name'] for tool in tools], [
             'classify_values', 'get_thematic_preset', 'get_landcover_table', 'sample_palette',
             'run_map_qa', 'cloud_cache_stats', 'pro_bridge_status', 'pro_live_export',
@@ -797,6 +851,7 @@ class MCPProtocolTests(unittest.TestCase):
             'discover_local_data', 'fetch_admin_boundary',
             'analyze_spatiotemporal_evolution', 'pro_tweak_layout_element',
             'generate_terrain_profile', 'pro_add_layout_picture',
+            'pro_inspect_layout', 'pro_batch_tweak_layout',
         ])
 
     def test_tools_list_schemas(self):
@@ -866,6 +921,42 @@ class MCPProtocolTests(unittest.TestCase):
                       tools['render_academic_map']['inputSchema']['properties'])
         self.assertEqual(tools['list_academic_templates']['inputSchema']['required'], [])
         self.assertEqual(tools['analyze_water_context']['inputSchema']['required'], ['bbox_wgs84'])
+
+        inspect_schema = tools['pro_inspect_layout']['inputSchema']
+        self.assertEqual(inspect_schema['required'], [])
+        self.assertIn('layout_name', inspect_schema['properties'])
+        self.assertIn('before editing', tools['pro_inspect_layout']['description'].lower())
+
+        tweak_schema = tools['pro_tweak_layout_element']['inputSchema']
+        self.assertEqual(tweak_schema['required'], ['layout_name', 'element_name'])
+        for key in ('font_name', 'font_size_pt', 'bold', 'italic', 'color_rgb',
+                    'scalebar_style', 'scalebar_unit', 'scalebar_divisions',
+                    'scalebar_subdivisions', 'north_arrow_style', 'legend_title',
+                    'legend_title_pt', 'legend_item_pt', 'legend_columns',
+                    'legend_show_layer_name', 'legend_show_heading',
+                    'legend_exclude_layers', 'patch_width_pt', 'patch_height_pt',
+                    'graticule_size_pt', 'graticule_font', 'graticule_interval',
+                    'graticule_visible'):
+            self.assertIn(key, tweak_schema['properties'])
+
+        batch_schema = tools['pro_batch_tweak_layout']['inputSchema']
+        self.assertEqual(batch_schema['required'], ['layout_name', 'edits'])
+        self.assertEqual(batch_schema['properties']['edits']['minItems'], 1)
+        edit_schema = batch_schema['properties']['edits']['items']
+        self.assertIn('oneOf', edit_schema)
+        for key in ('element_name', 'element_names', 'match_kind', 'match_prefix',
+                    'match_suffix', 'dx_mm', 'text', 'visible', 'font_name',
+                    'font_size_pt', 'scalebar_style', 'legend_columns',
+                    'graticule_visible'):
+            self.assertIn(key, edit_schema['properties'])
+        self.assertIn('never', tools['pro_batch_tweak_layout']['description'].lower())
+        self.assertIn('pro_inspect_layout',
+                      tools['pro_batch_tweak_layout']['description'])
+        self.assertIn('old .aprx', tools['pro_inspect_layout']['description'])
+        tweak_description = tools['pro_tweak_layout_element']['description']
+        self.assertIn('deep-style', tweak_description)
+        self.assertIn('pro_batch_tweak_layout', tweak_description)
+        self.assertIn('return_preview', tweak_description)
 
     def test_unknown_method(self):
         response = rpc(self.server, 'not/a/method')
@@ -1161,6 +1252,13 @@ class MCPToolTests(unittest.TestCase):
                       tool_error(self, tool_call(server, 'pro_live_export', {
                           'layout_name': 'L', 'output_path': 'x.png',
                       })))
+        self.assertIn('No ProHttpBridgeClient',
+                      tool_error(self, tool_call(server, 'pro_inspect_layout', {})))
+        self.assertIn('No ProHttpBridgeClient',
+                      tool_error(self, tool_call(server, 'pro_batch_tweak_layout', {
+                          'layout_name': 'L',
+                          'edits': [{'element_name': 'title', 'text': 'x'}],
+                      })))
 
     def test_integral_float_integer_arguments_are_normalised(self):
         float_result = tool_payload(self, tool_call(self.server, 'sample_palette', {
@@ -1286,7 +1384,7 @@ class MCPToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]['result']['serverInfo']['name'], SERVER_NAME)
-        self.assertEqual(len(lines[1]['result']['tools']), 20)
+        self.assertEqual(len(lines[1]['result']['tools']), 22)
         payload = json.loads(lines[2]['result']['content'][0]['text'])
         self.assertEqual(payload['scene_type'], 'coastal_ocean')
 
@@ -1332,6 +1430,98 @@ class MCPToolTests(unittest.TestCase):
         }))
         self.assertTrue(renamed['tweaked'])
         self.assertEqual(renamed['text'], 'Updated Academic Title')
+
+    def test_pro_inspect_layout_tool(self):
+        bridge = LayoutEditBridge()
+        server = GeoCartoMCPServer(bridge=bridge)
+        active = tool_payload(self, tool_call(server, 'pro_inspect_layout', {}))
+        self.assertEqual(active['layout'], 'ActiveLayout')
+        self.assertEqual(active['element_count'], 3)
+        self.assertEqual(active['elements'][0]['name'], 'title_1')
+        self.assertEqual(active['elements'][0]['font_name'], 'Arial')
+        self.assertEqual(active['elements'][1]['kind'], 'scalebar')
+        self.assertEqual(bridge.calls[-1], ('inspect', None))
+
+        old_layout = tool_payload(self, tool_call(
+            server, 'pro_inspect_layout', {'layout_name': 'OldUserLayout'}))
+        self.assertEqual(old_layout['layout'], 'OldUserLayout')
+        self.assertEqual(bridge.calls[-1], ('inspect', 'OldUserLayout'))
+        self.assertEqual(old_layout['elements'][2]['title'], '图例')
+
+    def test_pro_tweak_layout_element_style_fields(self):
+        bridge = LayoutEditBridge()
+        server = GeoCartoMCPServer(bridge=bridge)
+        style = {
+            'font_name': 'Times New Roman', 'font_size_pt': 16.0,
+            'bold': True, 'italic': False, 'color_rgb': [30, 40, 50],
+            'scalebar_style': 'double_line', 'scalebar_unit': 'kilometers',
+            'scalebar_divisions': 5, 'scalebar_subdivisions': 2,
+            'north_arrow_style': 'esri_north_arrow_1',
+            'legend_title': '图例', 'legend_title_pt': 12.0, 'legend_item_pt': 9.0,
+            'legend_columns': 3, 'legend_show_layer_name': False,
+            'legend_show_heading': True,
+            'legend_exclude_layers': ['hillshade', 'graticule'],
+            'patch_width_pt': 22.0, 'patch_height_pt': 18.0,
+            'graticule_size_pt': 8.0, 'graticule_font': 'Times New Roman',
+            'graticule_interval': 2.0, 'graticule_visible': False,
+        }
+        payload = tool_payload(self, tool_call(
+            server, 'pro_tweak_layout_element',
+            {'layout_name': 'L', 'element_name': 'title_1', **style}))
+        self.assertTrue(payload['tweaked'])
+        applied = bridge.calls[-1][3]
+        for key, value in style.items():
+            self.assertEqual(applied[key], value, key)
+
+        basic = tool_payload(self, tool_call(server, 'pro_tweak_layout_element', {
+            'layout_name': 'L', 'element_name': 'title_1',
+            'dx_mm': 2.0, 'text': 'New heading',
+        }))
+        self.assertTrue(basic['tweaked'])
+        basic_applied = bridge.calls[-1][3]
+        self.assertEqual(basic_applied['dx_mm'], 2.0)
+        self.assertEqual(basic_applied['text'], 'New heading')
+        for key in ('font_name', 'scalebar_style', 'north_arrow_style',
+                    'legend_columns', 'graticule_visible'):
+            self.assertNotIn(key, basic_applied)
+
+        # A pre-T27 bridge with the old fixed signature must still accept basic edits.
+        legacy = LegacyTweakBridge()
+        legacy_server = GeoCartoMCPServer(bridge=legacy)
+        legacy_payload = tool_payload(self, tool_call(
+            legacy_server, 'pro_tweak_layout_element', {
+                'layout_name': 'L', 'element_name': 'title',
+                'dx_mm': 3.0, 'text': 'Legacy heading',
+            }))
+        self.assertTrue(legacy_payload['tweaked'])
+        self.assertEqual(legacy.calls[-1]['dx_mm'], 3.0)
+        self.assertEqual(legacy.calls[-1]['text'], 'Legacy heading')
+
+    def test_pro_batch_tweak_layout_tool(self):
+        bridge = LayoutEditBridge()
+        server = GeoCartoMCPServer(bridge=bridge)
+        edits = [
+            {'match_kind': 'text', 'match_suffix': '_heading',
+             'font_name': 'Times New Roman', 'font_size_pt': 15.0, 'bold': True},
+            {'element_name': 'scalebar_1', 'scalebar_style': 'double_line',
+             'scalebar_divisions': 5},
+            {'element_names': ['legend_title', 'legend_items'],
+             'legend_columns': 3, 'legend_item_pt': 9.0},
+        ]
+        payload = tool_payload(self, tool_call(
+            server, 'pro_batch_tweak_layout',
+            {'layout_name': 'L', 'edits': edits}))
+        self.assertTrue(payload['tweaked'])
+        self.assertEqual(payload['count'], 3)
+        self.assertEqual(len(payload['results']), 3)
+        self.assertEqual(bridge.calls[-1], ('batch', 'L', edits))
+
+        empty = tool_error(self, tool_call(
+            server, 'pro_batch_tweak_layout', {'layout_name': 'L', 'edits': []}))
+        self.assertIn('at least 1', empty.lower())
+        missing = tool_error(self, tool_call(
+            server, 'pro_batch_tweak_layout', {'layout_name': 'L'}))
+        self.assertIn('missing required', missing.lower())
 
     def test_generate_terrain_profile_tool(self):
         svg_path = Path(self.tempdir.name) / 'profile.svg'
