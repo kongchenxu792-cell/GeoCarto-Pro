@@ -1,0 +1,1035 @@
+"""PyQGIS implementation of the 17 GeoCarto HTTP endpoints.
+
+All public methods run on the QGIS main thread because the bridge is a QTcpServer owned by the
+plugin's QObject.  No worker thread touches QgsProject, QgsLayout or the canvas.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+from qgis.core import (
+    QgsApplication,
+    QgsCategorizedSymbolRenderer,
+    QgsColorRampShader,
+    QgsCoordinateReferenceSystem,
+    QgsFillSymbol,
+    QgsGraduatedSymbolRenderer,
+    QgsGraduatedSymbolRenderer,
+    QgsLayerTreeGroup,
+    QgsLayoutExporter,
+    QgsLayoutItemLabel,
+    QgsLayoutItemLegend,
+    QgsLayoutItemMap,
+    QgsLayoutItemMapGrid,
+    QgsLayoutItemPicture,
+    QgsLayoutItemScaleBar,
+    QgsLayoutItemShape,
+    QgsLayoutMeasurement,
+    QgsLayoutPoint,
+    QgsLayoutSize,
+    QgsLegendStyle,
+    QgsLinePatternFillSymbolLayer,
+    QgsLineSymbol,
+    QgsMarkerSymbol,
+    QgsPalLayerSettings,
+    QgsPrintLayout,
+    QgsProject,
+    QgsProperty,
+    QgsRasterBandStats,
+    QgsRasterLayer,
+    QgsRasterShader,
+    QgsRectangle,
+    QgsSingleBandPseudoColorRenderer,
+    QgsSingleSymbolRenderer,
+    QgsSymbol,
+    QgsTextBufferSettings,
+    QgsTextFormat,
+    QgsUnitTypes,
+    QgsVectorLayer,
+    QgsVectorLayerSimpleLabeling,
+    QgsPalettedRasterRenderer,
+)
+from qgis.PyQt.QtCore import QPointF, QRectF, QSizeF
+from qgis.PyQt.QtGui import QColor, QFont
+
+from . import bridge_protocol as bp
+from .qt_compat import local_host  # kept for API symmetry; server uses it directly
+
+PLUGIN_DIR = Path(__file__).resolve().parent
+ASSET_DIR = PLUGIN_DIR / "assets"
+
+
+def _qcolor(rgb: Optional[Sequence[int]], fallback=(30, 30, 30), alpha: int = 255) -> QColor:
+    values = list(rgb) if rgb is not None else list(fallback)
+    color = QColor(int(values[0]), int(values[1]), int(values[2]), int(alpha))
+    return color
+
+
+def _color_text(rgb: Sequence[int]) -> str:
+    return "%d,%d,%d" % (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+
+
+def _mm(value: float) -> QgsLayoutMeasurement:
+    return QgsLayoutMeasurement(float(value), QgsUnitTypes.LayoutMillimeters)
+
+
+def _point(x: float, y: float) -> QgsLayoutPoint:
+    return QgsLayoutPoint(float(x), float(y), QgsUnitTypes.LayoutMillimeters)
+
+
+def _size(width: float, height: float) -> QgsLayoutSize:
+    return QgsLayoutSize(float(width), float(height), QgsUnitTypes.LayoutMillimeters)
+
+
+def _layout_rect(item) -> List[float]:
+    rect = item.rect()
+    return [float(rect.x()), float(rect.y()), float(rect.width()), float(rect.height())]
+
+
+def _set_layout_rect(item, rect: Sequence[float]) -> None:
+    item.attemptMove(_point(rect[0], rect[1]))
+    item.attemptResize(_size(rect[2], rect[3]))
+
+
+def _blend_enum(name: Optional[str]):
+    if not name:
+        return None
+    from qgis.PyQt.QtGui import QPainter
+    mapping = {
+        "normal": QPainter.CompositionMode.SourceOver,
+        "multiply": QPainter.CompositionMode.Multiply,
+        "screen": QPainter.CompositionMode.Screen,
+        "overlay": QPainter.CompositionMode.Overlay,
+        "darken": QPainter.CompositionMode.Darken,
+        "lighten": QPainter.CompositionMode.Lighten,
+    }
+    return mapping.get(name)
+
+
+class QgisOperations:
+    """One instance per plugin; deliberately stateless apart from the optional iface."""
+
+    def __init__(self, iface=None):
+        self.iface = iface
+
+    # ------------------------------------------------------------------ helpers
+    def _project(self) -> QgsProject:
+        return QgsProject.instance()
+
+    def _group(self, name: str) -> QgsLayerTreeGroup:
+        root = self._project().layerTreeRoot()
+        node = root.findGroup(name)
+        if node is None:
+            raise bp.ProtocolError(404, "MAP_NOT_FOUND", "Map group '%s' does not exist" % name)
+        return node
+
+    def _layout(self, name: str) -> QgsPrintLayout:
+        manager = self._project().layoutManager()
+        layout = manager.layoutByName(name)
+        if layout is None:
+            raise bp.ProtocolError(404, "LAYOUT_NOT_FOUND", "Layout '%s' does not exist" % name)
+        return layout
+
+    def _group_layers(self, group: QgsLayerTreeGroup) -> List:
+        layers = []
+        for node in group.findLayers():
+            layer = node.layer()
+            if layer is not None:
+                layers.append(layer)
+        return layers
+
+    # ------------------------------------------------------------------ GET
+    def health(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        from qgis.core import Qgis
+        project = self._project()
+        return {
+            "status": "ok",
+            "api_version": bp.API_VERSION,
+            "host": bp.HOST_KIND,
+            "pro_version": "QGIS %s" % Qgis.QGIS_VERSION,
+            "qgis_version": Qgis.QGIS_VERSION,
+            "addin_version": bp.ADDIN_VERSION,
+            "project_open": bool(project.fileName()),
+        }
+
+    def status(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        project = self._project()
+        root = project.layerTreeRoot()
+        maps = [child.name() for child in root.children() if isinstance(child, QgsLayerTreeGroup)]
+        layouts = [layout.name() for layout in project.layoutManager().layouts()]
+        return {
+            "project_open": bool(project.fileName()),
+            "project_path": project.fileName() or None,
+            "maps": maps,
+            "layouts": layouts,
+            "active_view": "layout" if self.iface is not None and hasattr(self.iface, "activeLayout") else "map",
+        }
+
+    # ------------------------------------------------------------------ project
+    def ensure_project(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        path = payload.get("aprx_path")
+        create = bool(payload.get("create_if_missing"))
+        project = self._project()
+        opened = False
+        created = False
+        if path:
+            target = Path(path).expanduser()
+            if target.exists():
+                opened = bool(project.read(str(target)))
+            elif create:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                project.setFileName(str(target))
+                created = bool(project.write())
+            else:
+                raise bp.ProtocolError(400, "INVALID_REQUEST",
+                                       "project does not exist: %s" % target)
+        return {"project_open": bool(project.fileName()), "project_path": project.fileName() or None,
+                "opened": opened, "created": created, "switched": bool(path)}
+
+    def save_project(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        project = self._project()
+        if not project.fileName():
+            raise bp.ProtocolError(400, "NO_OPEN_PROJECT", "No project file is open")
+        saved = bool(project.write())
+        return {"saved": saved, "project_path": project.fileName()}
+
+    # ------------------------------------------------------------------ map
+    def create_map(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        name = payload["name"]
+        root = self._project().layerTreeRoot()
+        existing = root.findGroup(name)
+        if existing is not None:
+            root.removeChildNode(existing)
+        group = root.addGroup(name)
+        warnings = []
+        basemap = payload.get("basemap", "none")
+        if basemap and basemap != "none":
+            layer = self._basemap_layer(basemap)
+            if layer is None or not layer.isValid():
+                warnings.append("basemap '%s' could not be loaded (offline or blocked service)" % basemap)
+            else:
+                if layer.id() not in self._project().mapLayers():
+                    self._project().addMapLayer(layer, False)
+                group.addLayer(layer)
+                if basemap == "world_hillshade_light":
+                    layer.setOpacity(0.5)
+        return {"map": name, "created": True, "clear_default_basemaps": True,
+                "basemap": basemap, "basemap_layer": basemap if basemap != "none" else None,
+                "warnings": warnings,
+                "maps": [child.name() for child in root.children()
+                         if isinstance(child, QgsLayerTreeGroup)]}
+
+    def _basemap_layer(self, basemap: str):
+        urls = {
+            "world_hillshade_light":
+                "https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}",
+            "light_gray":
+                "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+            "world_topo":
+                "https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+        }
+        template = urls.get(basemap)
+        if not template:
+            return None
+        return QgsRasterLayer("type=xyz&url=%s" % template, basemap, "wms")
+
+    def add_layer(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        group = self._group(payload["map_name"])
+        layer = self._load_layer(payload["data_path"], payload.get("layer_name") or "")
+        if layer is None or not layer.isValid():
+            raise bp.ProtocolError(400, "INVALID_REQUEST",
+                                   "data source is not a valid raster/vector: %s" % payload["data_path"])
+        if layer.id() not in self._project().mapLayers():
+            self._project().addMapLayer(layer, False)
+        transparency = float(payload.get("transparency") or 0.0)
+        layer.setOpacity(max(0.0, min(1.0, 1.0 - transparency / 100.0)))
+        blend = _blend_enum(payload.get("blend_mode"))
+        if blend is not None:
+            try:
+                layer.setBlendMode(blend)
+            except Exception:
+                pass
+        position = payload.get("position", "top")
+        if position == "bottom" or len(group.findLayers()) == 0:
+            group.addLayer(layer)
+        else:
+            group.insertLayer(0, layer)
+        for node in group.findLayers():
+            if node.layer() == layer:
+                node.setItemVisibilityChecked(bool(payload.get("visible", True)))
+                break
+        return {"map": payload["map_name"], "layer": layer.name(),
+                "data_path": payload["data_path"], "visible": bool(payload.get("visible", True)),
+                "layers": [node.name() for node in group.children()]}
+
+    def _load_layer(self, path: str, name: str):
+        path = str(path)
+        if path.startswith(("http://", "https://")):
+            if "{z}" in path or "type=xyz" in path:
+                return QgsRasterLayer("type=xyz&url=%s" % path, name or path, "wms")
+            if "MapServer" in path or "ImageServer" in path:
+                return QgsRasterLayer("url=%s&type=arcgismapserver" % path, name or path, "wms")
+            return QgsRasterLayer(path, name or path, "wms")
+        suffix = Path(path).suffix.lower()
+        if suffix in (".tif", ".tiff", ".img", ".vrt", ".asc", ".nc"):
+            return QgsRasterLayer(path, name or Path(path).stem)
+        return QgsVectorLayer(path, name or Path(path).stem, "ogr")
+
+    # ------------------------------------------------------------------ style
+    def style_layer(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        group = self._group(payload["map_name"])
+        layer = None
+        for node in group.findLayers():
+            if node.layer() is not None and node.layer().name() == payload["layer_name"]:
+                layer = node.layer()
+                break
+        if layer is None:
+            raise bp.ProtocolError(404, "LAYER_NOT_FOUND", "Layer '%s' does not exist" % payload["layer_name"])
+        kind = payload["style_kind"]
+        heading = payload.get("legend_heading")
+        if heading:
+            layer.setCustomProperty("geocarto/legend_heading", heading)
+        if kind.startswith("raster_"):
+            self._style_raster(layer, kind, payload)
+        else:
+            self._style_vector(layer, kind, payload)
+        layer.triggerRepaint()
+        return {"map": payload["map_name"], "layer": layer.name(), "style_kind": kind,
+                "classes": self._class_count(payload, kind), "styled": True}
+
+    @staticmethod
+    def _class_count(payload: Dict[str, Any], kind: str) -> int:
+        if kind == "raster_classify":
+            return len(payload.get("labels") or payload.get("breaks") or [1])
+        if kind == "raster_unique":
+            return len(payload.get("unique_values") or [])
+        if kind == "polygon_unique":
+            return len(payload.get("unique_values") or [])
+        if kind == "polygon_graduated":
+            return len(payload.get("breaks") or [1])
+        return 1
+
+    def _style_raster(self, layer, kind: str, payload: Dict[str, Any]) -> None:
+        provider = layer.dataProvider()
+        band = 1
+        stats = provider.bandStatistics(band, QgsRasterBandStats.All)
+        minimum = float(payload.get("min_value") if payload.get("min_value") is not None
+                        else (stats.minimumValue if stats and math.isfinite(stats.minimumValue) else 0.0))
+        maximum = float(payload.get("max_value") if payload.get("max_value") is not None
+                        else (stats.maximumValue if stats and math.isfinite(stats.maximumValue) else 1.0))
+        if maximum <= minimum:
+            maximum = minimum + 1.0
+        colors = payload.get("colors") or [[0, 97, 71], [255, 255, 255]]
+        if kind == "raster_unique" and payload.get("unique_values"):
+            classes = []
+            for value, label, color in payload["unique_values"]:
+                classes.append(QgsPalettedRasterRenderer.ColorClass(int(value), str(label), _qcolor(color)))
+            layer.setRenderer(QgsPalettedRasterRenderer(provider, band, classes))
+            return
+        shader = QgsColorRampShader(minimum, maximum)
+        shader.setColorRampType(
+            QgsColorRampShader.Type.Discrete if kind == "raster_classify"
+            else QgsColorRampShader.Type.Interpolated)
+        stops = []
+        count = len(colors)
+        for index, rgb in enumerate(colors):
+            value = minimum + (maximum - minimum) * (index / max(1, count - 1))
+            stops.append(QgsColorRampShader.ColorRampItem(value, _qcolor(rgb)))
+        shader.setColorRampItemList(stops)
+        raster_shader = QgsRasterShader()
+        raster_shader.setRasterShaderFunction(shader)
+        renderer = QgsSingleBandPseudoColorRenderer(provider, band, raster_shader)
+        try:
+            renderer.setClassificationMin(minimum)
+            renderer.setClassificationMax(maximum)
+        except Exception:
+            pass
+        layer.setRenderer(renderer)
+
+    def _style_vector(self, layer, kind: str, payload: Dict[str, Any]) -> None:
+        geometry = layer.geometryType()
+        if kind == "polygon_outline":
+            symbol = QgsFillSymbol.createSimple({
+                "style": "no",
+                "outline_color": _color_text(payload.get("outline_rgb") or [105, 105, 100]),
+                "outline_width": str(payload.get("outline_width_pt") or 0.4),
+            })
+            layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+        elif kind == "polygon_hatch":
+            symbol = QgsFillSymbol.createSimple({"style": "no", "outline_color": "0,0,0"})
+            hatch = QgsLinePatternFillSymbolLayer()
+            hatch.setLineAngle(float(payload.get("hatch_angle_deg") or 45.0))
+            hatch.setDistance(float(payload.get("hatch_separation_pt") or 5.0))
+            hatch.setDistanceUnit(QgsUnitTypes.RenderMillimeters)
+            line = QgsLineSymbol.createSimple({
+                "color": _color_text(payload.get("hatch_rgb") or [120, 70, 55]),
+                "width": str(payload.get("hatch_width_pt") or 0.5),
+            })
+            hatch.setSubSymbol(line)
+            symbol.appendSymbolLayer(hatch)
+            outline = QgsFillSymbol.createSimple({
+                "style": "no",
+                "outline_color": _color_text(payload.get("outline_rgb") or [150, 45, 35]),
+                "outline_width": str(payload.get("outline_width_pt") or 1.0),
+            })
+            for index in range(outline.symbolLayerCount()):
+                symbol.appendSymbolLayer(outline.symbolLayer(index).clone())
+            layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+        elif kind == "polygon_unique" and payload.get("unique_values"):
+            categories = []
+            for value, label, color in payload["unique_values"]:
+                symbol = QgsFillSymbol.createSimple({
+                    "color": _color_text(color), "outline_color": "90,90,90", "outline_width": "0.25"})
+                categories.append(QgsCategorizedSymbolRenderer.Category(str(value), symbol, str(label)))
+            layer.setRenderer(QgsCategorizedSymbolRenderer(payload.get("field") or "value", categories))
+        elif kind == "polygon_graduated" and payload.get("breaks"):
+            breaks = payload["breaks"]
+            colors = payload.get("colors") or [[240, 240, 240], [80, 80, 80]]
+            ranges = []
+            for index in range(len(breaks) - 1):
+                symbol = QgsFillSymbol.createSimple({
+                    "color": _color_text(colors[min(index, len(colors) - 1)]),
+                    "outline_color": "110,110,110", "outline_width": "0.2"})
+                ranges.append(QgsGraduatedSymbolRenderer.Range(
+                    float(breaks[index]), float(breaks[index + 1]), symbol,
+                    "%s - %s" % (breaks[index], breaks[index + 1])))
+            layer.setRenderer(QgsGraduatedSymbolRenderer(payload.get("field") or "value", ranges))
+        elif kind == "point_symbol":
+            shape = payload.get("marker_style") or "circle"
+            shape = {"double_circle": "circle", "city_seat": "star"}.get(shape, shape)
+            if shape == "plus":
+                shape = "cross2"
+            symbol = QgsMarkerSymbol.createSimple({
+                "name": shape,
+                "color": _color_text(payload.get("fill_rgb") or [190, 35, 45]),
+                "size": str(payload.get("size_pt") or 8.0),
+                "outline_color": _color_text(payload.get("outline_rgb") or [255, 255, 255]),
+                "outline_width": str(payload.get("outline_width_pt") or 0.5),
+            })
+            layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+        elif kind == "line_symbol":
+            symbol = QgsLineSymbol.createSimple({
+                "color": _color_text(payload.get("outline_rgb") or [38, 92, 140]),
+                "width": str(payload.get("outline_width_pt") or 1.0),
+            })
+            dash = payload.get("dash_pattern")
+            if dash:
+                try:
+                    symbol.symbolLayer(0).setCustomDashVector([float(value) for value in dash])
+                    symbol.symbolLayer(0).setUseCustomDashPattern(True)
+                except Exception:
+                    pass
+            layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+            if payload.get("label_field"):
+                self._apply_line_labels(layer, payload)
+        else:
+            symbol = QgsSymbol.defaultSymbol(geometry)
+            if symbol is not None:
+                layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+
+    def _apply_line_labels(self, layer, payload: Dict[str, Any]) -> None:
+        settings = QgsPalLayerSettings()
+        settings.fieldName = str(payload.get("label_field"))
+        settings.enabled = True
+        try:
+            settings.placement = QgsPalLayerSettings.Line
+        except Exception:
+            pass
+        fmt = QgsTextFormat()
+        font = QFont(payload.get("label_font") or "SimSun")
+        font.setPointSizeF(float(payload.get("label_size_pt") or 9.5))
+        fmt.setFont(font)
+        fmt.setSize(float(payload.get("label_size_pt") or 9.5))
+        fmt.setColor(_qcolor(payload.get("label_color_rgb") or [25, 55, 90]))
+        buffer = QgsTextBufferSettings()
+        buffer.setEnabled(True)
+        buffer.setSize(0.9)
+        buffer.setColor(QColor(255, 255, 255))
+        fmt.setBuffer(buffer)
+        settings.setFormat(fmt)
+        layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+        layer.setLabelsEnabled(True)
+
+    # ------------------------------------------------------------------ layout helpers
+    def _new_layout(self, name: str, width: float, height: float) -> QgsPrintLayout:
+        project = self._project()
+        manager = project.layoutManager()
+        existing = manager.layoutByName(name)
+        if existing is not None:
+            manager.removeLayout(existing)
+        layout = QgsPrintLayout(project)
+        layout.initializeDefaults()
+        layout.setName(name)
+        layout.setUnits(QgsUnitTypes.LayoutMillimeters)
+        page = layout.pageCollection().page(0)
+        page.setPageSize("Custom")
+        page.setPageSize(_size(width, height))
+        manager.addLayout(layout)
+        return layout
+
+    @staticmethod
+    def _items(layout) -> List[Any]:
+        return [item for item in layout.items() if hasattr(item, "id")]
+
+    def _page_height(self, layout) -> float:
+        return float(layout.pageCollection().page(0).pageSize().height())
+
+    def _add_map_item(self, layout, name: str, rect: Sequence[float], layers: Sequence,
+                      extent: Optional[Sequence[float]] = None) -> QgsLayoutItemMap:
+        item = QgsLayoutItemMap(layout)
+        item.setId(name)
+        layout.addLayoutItem(item)
+        _set_layout_rect(item, rect)
+        item.setLayers(list(layers))
+        item.setKeepLayerSet(True)
+        if extent:
+            item.setExtent(QgsRectangle(float(extent[0]), float(extent[1]),
+                                       float(extent[2]), float(extent[3])))
+        else:
+            union = QgsRectangle()
+            for layer in layers:
+                if layer is not None and layer.isValid() and layer.extent() is not None:
+                    union.combineExtentWith(layer.extent())
+            if not union.isEmpty():
+                item.setExtent(union)
+        return item
+
+    def _add_grid(self, map_item: QgsLayoutItemMap, interval: float = 5.0,
+                  style_enabled: bool = True) -> QgsLayoutItemMapGrid:
+        grid = QgsLayoutItemMapGrid("Graticule", map_item)
+        grid.setEnabled(bool(style_enabled))
+        grid.setIntervalX(float(interval))
+        grid.setIntervalY(float(interval))
+        try:
+            grid.setStyle(QgsLayoutItemMapGrid.FrameAnnotationsOnly)
+        except Exception:
+            pass
+        map_item.grids().addGrid(grid)
+        return grid
+
+    def _add_label(self, layout, name: str, text: str, rect: Sequence[float],
+                   size_pt: float, bold: bool = False, color=(25, 25, 25),
+                   align: str = "left") -> QgsLayoutItemLabel:
+        item = QgsLayoutItemLabel(layout)
+        item.setId(name)
+        layout.addLayoutItem(item)
+        _set_layout_rect(item, rect)
+        item.setText(text)
+        font = QFont("SimSun")
+        font.setPointSizeF(float(size_pt))
+        font.setBold(bool(bold))
+        item.setFont(font)
+        item.setFontColor(_qcolor(color))
+        try:
+            from .qt_compat import align_center, align_right, align_left
+            item.setHAlign({"center": align_center(), "right": align_right()}.get(align, align_left()))
+        except Exception:
+            pass
+        return item
+
+    def _add_legend(self, layout, name: str, map_item: QgsLayoutItemMap, rect: Sequence[float],
+                    title: str, columns: int = 1, item_pt: float = 9.0,
+                    excluded: Optional[Sequence[str]] = None) -> QgsLayoutItemLegend:
+        legend = QgsLayoutItemLegend(layout)
+        legend.setId(name)
+        layout.addLayoutItem(legend)
+        _set_layout_rect(legend, rect)
+        legend.setLinkedMap(map_item)
+        legend.setTitle(title)
+        legend.setColumnCount(max(1, int(columns)))
+        font = QFont("SimSun")
+        font.setPointSizeF(float(item_pt))
+        legend.setStyleFont(QgsLegendStyle.SymbolLabel, font)
+        title_font = QFont("SimHei")
+        title_font.setPointSizeF(float(item_pt) + 2.0)
+        legend.setStyleFont(QgsLegendStyle.Title, title_font)
+        excluded_names = set(excluded or [])
+        if excluded_names:
+            try:
+                model = legend.model()
+                root = model.rootGroup()
+                for layer in list(self._project().mapLayers().values()):
+                    if layer.name() in excluded_names:
+                        root.removeLayer(layer)
+                legend.setAutoUpdateModel(False)
+            except Exception:
+                pass
+        return legend
+
+    def _add_scalebar(self, layout, name: str, map_item: QgsLayoutItemMap,
+                      rect: Sequence[float], unit: str = "kilometers",
+                      divisions: int = 4, subdivisions: int = 2) -> QgsLayoutItemScaleBar:
+        bar = QgsLayoutItemScaleBar(layout)
+        bar.setId(name)
+        layout.addLayoutItem(bar)
+        _set_layout_rect(bar, rect)
+        bar.setLinkedMap(map_item)
+        bar.setStyle("Single Box")
+        bar.setUnits(QgsUnitTypes.DistanceKilometers if unit == "kilometers"
+                     else QgsUnitTypes.DistanceMeters)
+        bar.setNumberOfSegments(max(1, int(divisions)))
+        bar.setNumberOfSegmentsLeft(0)
+        try:
+            bar.setNumberOfSubdivisions(max(0, int(subdivisions)))
+        except Exception:
+            pass
+        return bar
+
+    def _add_north_arrow(self, layout, name: str, rect: Sequence[float],
+                         style: str = "default") -> QgsLayoutItemPicture:
+        asset = ASSET_DIR / ("compass_rose.svg" if style == "compass_rose" else "north_arrow.svg")
+        picture = QgsLayoutItemPicture(layout)
+        picture.setId(name)
+        layout.addLayoutItem(picture)
+        _set_layout_rect(picture, rect)
+        picture.setPicturePath(str(asset))
+        return picture
+
+    def _add_picture(self, layout, name: str, path: str, rect: Sequence[float],
+                     card: bool = False) -> QgsLayoutItemPicture:
+        if card:
+            shape = QgsLayoutItemShape(layout)
+            shape.setId(name + "_background")
+            layout.addLayoutItem(shape)
+            pad = 1.5
+            _set_layout_rect(shape, [rect[0] - pad, rect[1] - pad, rect[2] + 2 * pad, rect[3] + 2 * pad])
+            try:
+                shape.setShapeType(QgsLayoutItemShape.Rectangle)
+                symbol = QgsFillSymbol.createSimple({"color": "255,255,255",
+                                                     "outline_color": "90,90,90",
+                                                     "outline_width": "0.6"})
+                shape.setSymbol(symbol)
+            except Exception:
+                pass
+        picture = QgsLayoutItemPicture(layout)
+        picture.setId(name)
+        layout.addLayoutItem(picture)
+        _set_layout_rect(picture, rect)
+        picture.setPicturePath(str(path))
+        return picture
+
+    def _locator_extent(self, layers: Sequence) -> Optional[QgsRectangle]:
+        extent = QgsRectangle()
+        for layer in layers:
+            if layer is not None and layer.isValid() and layer.extent() is not None:
+                extent.combineExtentWith(layer.extent())
+        return None if extent.isEmpty() else extent
+
+    # ------------------------------------------------------------------ layout/create
+    def create_layout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._new_layout(payload["name"], payload["width_mm"], payload["height_mm"])
+        if payload.get("template_pagx"):
+            try:
+                layout.loadFromTemplate(payload["template_pagx"])
+            except Exception:
+                pass
+        return {"layout": layout.name(), "width_mm": payload["width_mm"],
+                "height_mm": payload["height_mm"], "open_view": bool(payload.get("open_view", True)),
+                "template_pagx": payload.get("template_pagx"), "created": True,
+                "layouts": [item.name() for item in self._project().layoutManager().layouts()]}
+
+    # ------------------------------------------------------------------ assemble academic
+    def assemble_academic(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        group = self._group(payload["map_name"])
+        layers = self._group_layers(group)
+        if not layers:
+            raise bp.ProtocolError(400, "INVALID_REQUEST", "map group has no layers")
+        page_h = self._page_height(layout)
+        frame = payload.get("frame_rect") or [25.8, 22.8, 368.4, 242.4]
+        frame_q = bp.pro_rect_to_qgis(frame, page_h)
+        data_extent = payload.get("data_extent")
+        map_item = self._add_map_item(layout, "map_frame", frame_q, layers, data_extent)
+        self._add_grid(map_item, 5.0, bool(payload.get("graticule", True)))
+        self._add_label(layout, "title", payload.get("title", ""),
+                        [frame_q[0], frame_q[1] - 12.0, frame_q[2], 10.0],
+                        float((payload.get("template_style") or {}).get("title_pt", 20.0)),
+                        True, align="center")
+        if payload.get("source_note"):
+            self._add_label(layout, "source_note", payload["source_note"],
+                            [frame_q[0], frame_q[1] + frame_q[3] + 2.0, frame_q[2] * 0.7, 8.0], 9.0)
+        if payload.get("crs_note"):
+            self._add_label(layout, "crs_note", payload["crs_note"],
+                            [frame_q[0] + frame_q[2] * 0.4, frame_q[1] + frame_q[3] + 2.0,
+                             frame_q[2] * 0.6, 8.0], 9.0, align="right")
+        placements = payload.get("placements") or {}
+        def place(key, fallback):
+            rect = (placements.get(key) or {}).get("rect") or fallback
+            return bp.pro_rect_to_qgis(rect, page_h)
+        legend_rect = place("legend", [frame[0] + frame[2] + 15.0, frame[1] + frame[3] * 0.45, 68.0, 90.0])
+        legend = self._add_legend(layout, "legend", map_item, legend_rect,
+                                  payload.get("legend_title") or "图 例",
+                                  int(payload.get("legend_columns") or 1),
+                                  float((payload.get("template_style") or {}).get("legend_item_pt", 9.0)),
+                                  payload.get("legend_exclude_layers") or ["World Hillshade", "World Hillshade"])
+        scale_rect = place("scalebar", [frame[0], frame[1] - 12.0, 60.0, 10.0])
+        self._add_scalebar(layout, "scalebar", map_item, scale_rect)
+        arrow_rect = place("north_arrow", [frame[0] + frame[2] - 14.0, frame[1] + frame[3] - 24.0, 12.0, 20.0])
+        self._add_north_arrow(layout, "north_arrow", arrow_rect,
+                              payload.get("north_arrow_style") or "default")
+        locator_name = payload.get("locator_map_name")
+        if locator_name:
+            locator_group = self._group(locator_name)
+            locator_layers = self._group_layers(locator_group)
+            loc_rect = place("locator", [frame[0] + frame[2] - 60.0, frame[1] + frame[3] - 55.0, 55.0, 50.0])
+            locator = self._add_map_item(layout, "locator_frame", loc_rect, locator_layers,
+                                         payload.get("locator_extent"))
+            try:
+                locator.setBackgroundEnabled(True)
+                locator.setBackgroundColor(_qcolor(payload.get("locator_background_rgb") or [222, 236, 247]))
+            except Exception:
+                pass
+        manager = self._project().layoutManager()
+        return {"layout": layout.name(), "map": payload["map_name"], "map_frame": "map_frame",
+                "assembled": True, "elements_created": [item.id() for item in self._items(layout)],
+                "cleared_elements": 0, "warnings": []}
+
+    # ------------------------------------------------------------------ multipanel
+    def assemble_multipanel(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        page_h = self._page_height(layout)
+        created = []
+        for panel in payload.get("panels") or []:
+            name = panel.get("name") or "panel"
+            group = self._group(panel.get("map_name"))
+            layers = self._group_layers(group)
+            rect = bp.pro_rect_to_qgis(panel.get("rect") or [10, 10, 100, 80], page_h)
+            map_item = self._add_map_item(layout, name, rect, layers, panel.get("data_extent"))
+            self._add_grid(map_item, 5.0, True)
+            created.append(name)
+        return {"layout": layout.name(), "assembled": True, "elements_created": created,
+                "cleared_elements": 0, "warnings": []}
+
+    # ------------------------------------------------------------------ picture
+    def add_picture(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        page_h = self._page_height(layout)
+        rect = bp.pro_rect_to_qgis(payload["rect"], page_h)
+        picture = self._add_picture(layout, payload.get("name") or "picture",
+                                    payload["image_path"], rect,
+                                    card=any(key in payload for key in ("border_rgb", "background_rgb")))
+        return {"layout": layout.name(), "element": picture.id(), "image_path": payload["image_path"],
+                "rect": payload["rect"], "card": True, "created": True}
+
+    # ------------------------------------------------------------------ inspect
+    def inspect(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout_name = payload.get("layout_name")
+        if layout_name is None:
+            layout = None
+            if self.iface is not None and hasattr(self.iface, "activeLayout"):
+                try:
+                    layout = self.iface.activeLayout()
+                except Exception:
+                    layout = None
+            if layout is None:
+                layouts = self._project().layoutManager().layouts()
+                layout = layouts[0] if len(layouts) == 1 else None
+            if layout is None:
+                raise bp.ProtocolError(404, "LAYOUT_NOT_FOUND",
+                                       "No active layout and no layout_name was provided")
+        else:
+            layout = self._layout(layout_name)
+        page_h = self._page_height(layout)
+        elements = [self._describe_item(layout, item, page_h) for item in self._items(layout)]
+        return {"layout": layout.name(), "page_width_mm": float(layout.pageCollection().page(0).pageSize().width()),
+                "page_height_mm": page_h, "element_count": len(elements), "elements": elements}
+
+    def _describe_item(self, layout, item, page_h: float) -> Dict[str, Any]:
+        rect = bp.qgis_rect_to_pro(_layout_rect(item), page_h)
+        kind = "graphic"
+        data = {"name": item.id(), "visible": bool(item.isVisible()), "rect": rect}
+        if isinstance(item, QgsLayoutItemLabel):
+            kind = "text"
+            data.update({"text": item.text(), "font_name": item.font().family(),
+                         "font_size_pt": item.font().pointSizeF(), "bold": item.font().bold(),
+                         "italic": item.font().italic(),
+                         "color_rgb": [item.fontColor().red(), item.fontColor().green(),
+                                       item.fontColor().blue()]})
+        elif isinstance(item, QgsLayoutItemLegend):
+            kind = "legend"
+            title_font = item.styleFont(QgsLegendStyle.Title)
+            item_font = item.styleFont(QgsLegendStyle.SymbolLabel)
+            data.update({"map_frame": "map_frame", "title": item.title(),
+                         "columns": item.columnCount(), "title_size_pt": title_font.pointSizeF(),
+                         "item_size_pt": item_font.pointSizeF(), "items": []})
+        elif isinstance(item, QgsLayoutItemScaleBar):
+            kind = "scalebar"
+            data.update({"map_frame": "map_frame", "unit": item.unitLabel(),
+                         "divisions": item.numberOfSegments(),
+                         "subdivisions": item.numberOfSubdivisions(),
+                         "font_name": item.font().family(),
+                         "font_size_pt": item.font().pointSizeF()})
+        elif isinstance(item, QgsLayoutItemPicture):
+            kind = "north_arrow" if "arrow" in item.id().lower() or "compass" in item.id().lower() else "picture"
+            if kind == "north_arrow":
+                data["map_frame"] = "map_frame"
+        elif isinstance(item, QgsLayoutItemMap):
+            kind = "map_frame"
+            data.update({"map": item.id(), "has_graticule": item.grids().size() > 0})
+        elif isinstance(item, QgsLayoutItemShape):
+            kind = "graphic"
+        data["kind"] = kind
+        return data
+
+    # ------------------------------------------------------------------ tweak
+    def tweak_element(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        edit = payload["edit"]
+        item = layout.itemById(payload["element_name"])
+        if item is None:
+            for candidate in self._items(layout):
+                if candidate.id() == payload["element_name"]:
+                    item = candidate
+                    break
+        if item is None:
+            raise bp.ProtocolError(404, "ELEMENT_NOT_FOUND",
+                                   "Element '%s' does not exist" % payload["element_name"])
+        self._apply_edit(layout, item, edit)
+        rect = bp.qgis_rect_to_pro(_layout_rect(item), self._page_height(layout))
+        return {"layout": layout.name(), "element": item.id(), "x_mm": rect[0], "y_mm": rect[1],
+                "width_mm": rect[2], "height_mm": rect[3], "visible": bool(item.isVisible()),
+                "text": item.text() if isinstance(item, QgsLayoutItemLabel) else None,
+                "tweaked": True}
+
+    def _apply_edit(self, layout, item, edit: Dict[str, Any]) -> None:
+        page_h = self._page_height(layout)
+        if any(key in edit for key in ("dx_mm", "dy_mm", "x_mm", "y_mm", "width_mm", "height_mm")):
+            rect = _layout_rect(item)
+            rect[0] += float(edit.get("dx_mm") or 0.0)
+            rect[1] += float(edit.get("dy_mm") or 0.0)
+            if "x_mm" in edit:
+                rect[0] = float(edit["x_mm"])
+            if "y_mm" in edit:
+                # y_mm is still Pro's bottom-left coordinate in the public contract.
+                rect[1] = page_h - float(edit["y_mm"]) - rect[3]
+            if "width_mm" in edit:
+                rect[2] = float(edit["width_mm"])
+            if "height_mm" in edit:
+                rect[3] = float(edit["height_mm"])
+            _set_layout_rect(item, rect)
+        if isinstance(item, QgsLayoutItemLabel):
+            if edit.get("text") is not None:
+                item.setText(edit["text"])
+            font = item.font()
+            if edit.get("font_name"):
+                font.setFamily(edit["font_name"])
+            if edit.get("font_size_pt"):
+                font.setPointSizeF(float(edit["font_size_pt"]))
+            if edit.get("bold") is not None:
+                font.setBold(bool(edit["bold"]))
+            if edit.get("italic") is not None:
+                font.setItalic(bool(edit["italic"]))
+            item.setFont(font)
+            if edit.get("color_rgb"):
+                item.setFontColor(_qcolor(edit["color_rgb"]))
+        elif isinstance(item, QgsLayoutItemScaleBar):
+            if edit.get("scalebar_unit"):
+                item.setUnits(QgsUnitTypes.DistanceKilometers if edit["scalebar_unit"] == "kilometers"
+                              else QgsUnitTypes.DistanceMeters)
+            if edit.get("scalebar_divisions"):
+                item.setNumberOfSegments(int(edit["scalebar_divisions"]))
+            if edit.get("scalebar_subdivisions") is not None:
+                try:
+                    item.setNumberOfSubdivisions(int(edit["scalebar_subdivisions"]))
+                except Exception:
+                    pass
+            if edit.get("scalebar_style"):
+                item.setStyle(self._scalebar_style(edit["scalebar_style"]))
+        elif isinstance(item, QgsLayoutItemLegend):
+            if edit.get("legend_title") is not None:
+                item.setTitle(edit["legend_title"])
+            if edit.get("legend_columns"):
+                item.setColumnCount(int(edit["legend_columns"]))
+            if edit.get("legend_title_pt"):
+                font = item.styleFont(QgsLegendStyle.Title)
+                font.setPointSizeF(float(edit["legend_title_pt"]))
+                item.setStyleFont(QgsLegendStyle.Title, font)
+            if edit.get("legend_item_pt"):
+                font = item.styleFont(QgsLegendStyle.SymbolLabel)
+                font.setPointSizeF(float(edit["legend_item_pt"]))
+                item.setStyleFont(QgsLegendStyle.SymbolLabel, font)
+        elif isinstance(item, QgsLayoutItemPicture) and edit.get("north_arrow_style"):
+            asset = ASSET_DIR / ("compass_rose.svg" if edit["north_arrow_style"] == "compass_rose"
+                                 else "north_arrow.svg")
+            item.setPicturePath(str(asset))
+        elif isinstance(item, QgsLayoutItemMap):
+            if edit.get("graticule_interval") or edit.get("graticule_visible") is not None:
+                for grid in item.grids():
+                    if edit.get("graticule_interval"):
+                        grid.setIntervalX(float(edit["graticule_interval"]))
+                        grid.setIntervalY(float(edit["graticule_interval"]))
+                    if edit.get("graticule_visible") is not None:
+                        grid.setEnabled(bool(edit["graticule_visible"]))
+        if edit.get("visible") is not None:
+            item.setVisibility(bool(edit["visible"]))
+
+    @staticmethod
+    def _scalebar_style(style: str) -> str:
+        key = style.strip().lower()
+        return {
+            "alternating_1": "Single Box",
+            "alternating_2": "Double Box",
+            "single_line": "Line Ticks Up",
+            "double_line": "Line Ticks Middle",
+            "stepped": "Stepped Line",
+            "hollow": "Hollow",
+        }.get(key, style)
+
+    # ------------------------------------------------------------------ batch
+    def batch_tweak(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        results = []
+        warnings = []
+        touched = set()
+        for index, edit in enumerate(payload["edits"]):
+            targets = self._resolve_targets(layout, edit, index, warnings)
+            for item in targets:
+                self._apply_edit(layout, item, edit)
+                rect = bp.qgis_rect_to_pro(_layout_rect(item), self._page_height(layout))
+                results.append({"element": item.id(), "kind": self._kind(item), "x_mm": rect[0],
+                                "y_mm": rect[1], "width_mm": rect[2], "height_mm": rect[3],
+                                "visible": bool(item.isVisible()), "tweaked": True})
+                touched.add(item.id())
+        return {"layout": layout.name(), "tweaked_count": len(touched),
+                "results": results, "warnings": warnings}
+
+    def _resolve_targets(self, layout, edit: Dict[str, Any], index: int, warnings: List[str]) -> List:
+        items = self._items(layout)
+        if edit.get("element_name"):
+            item = layout.itemById(edit["element_name"])
+            if item is None:
+                warnings.append("edit %d: element '%s' does not exist" % (index, edit["element_name"]))
+                return []
+            return [item]
+        if edit.get("element_names"):
+            found = []
+            for name in edit["element_names"]:
+                item = layout.itemById(name)
+                if item is None:
+                    warnings.append("edit %d: element '%s' does not exist" % (index, name))
+                else:
+                    found.append(item)
+            return found
+        kind = edit.get("match_kind")
+        prefix = edit.get("match_prefix")
+        suffix = edit.get("match_suffix")
+        return [item for item in items
+                if self._kind(item) == kind
+                and (not prefix or item.id().startswith(prefix))
+                and (not suffix or item.id().endswith(suffix))]
+
+    @staticmethod
+    def _kind(item) -> str:
+        if isinstance(item, QgsLayoutItemLabel): return "text"
+        if isinstance(item, QgsLayoutItemLegend): return "legend"
+        if isinstance(item, QgsLayoutItemScaleBar): return "scalebar"
+        if isinstance(item, QgsLayoutItemPicture):
+            return "north_arrow" if ("arrow" in item.id().lower() or "compass" in item.id().lower()) else "picture"
+        if isinstance(item, QgsLayoutItemMap): return "map_frame"
+        return "graphic"
+
+    # ------------------------------------------------------------------ export
+    def export_layout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        output = Path(payload["output_path"])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if output.exists():
+            output.unlink()
+        dpi = float(payload.get("dpi") or 300.0)
+        exporter = QgsLayoutExporter(layout)
+        suffix = output.suffix.lower()
+        if suffix == ".pdf":
+            settings = QgsLayoutExporter.PdfExportSettings()
+            settings.dpi = dpi
+            result = exporter.exportToPdf(str(output), settings)
+        elif suffix == ".svg":
+            settings = QgsLayoutExporter.SvgExportSettings()
+            settings.dpi = dpi
+            result = exporter.exportToSvg(str(output), settings)
+        else:
+            settings = QgsLayoutExporter.ImageExportSettings()
+            settings.dpi = dpi
+            result = exporter.exportToImage(str(output), settings)
+        if result != QgsLayoutExporter.Success:
+            raise bp.ProtocolError(500, "EXPORT_FAILED", "QGIS layout export failed (%s)" % result)
+        return {"layout": layout.name(), "output_path": str(output), "dpi": dpi,
+                "exported": True, "bytes": output.stat().st_size if output.exists() else 0}
+
+    def save_template(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        layout = self._layout(payload["layout_name"])
+        output = Path(payload["output_path"])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if hasattr(layout, "saveAsTemplate"):
+            saved = bool(layout.saveAsTemplate(str(output)))
+        else:
+            saved = bool(layout.saveAsTemplate(str(output), self._project()))
+        if not saved:
+            raise bp.ProtocolError(500, "EXPORT_FAILED", "Could not save QGIS layout template")
+        return {"layout": layout.name(), "output_path": str(output), "saved": True,
+                "bytes": output.stat().st_size if output.exists() else 0}
+
+    # ------------------------------------------------------------------ arcpy whitelist -> GDAL
+    def run_arcpy(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        from osgeo import gdal, ogr
+        action = payload["action"]
+        params = payload.get("params") or {}
+        if action == "clip":
+            source = params.get("in_features")
+            cutline = params.get("clip_features")
+            output = params.get("out_feature_class")
+            if not (source and cutline and output):
+                raise bp.ProtocolError(400, "INVALID_REQUEST",
+                                       "clip needs in_features, clip_features and out_feature_class")
+            gdal.Warp(output, source, cutlineDSName=cutline, cropToCutline=True)
+            return {"action": action, "output": output, "executed": True}
+        if action == "project":
+            source = params.get("in_dataset")
+            target = params.get("out_coor_system") or params.get("target_crs")
+            output = params.get("out_dataset")
+            if not (source and output):
+                raise bp.ProtocolError(400, "INVALID_REQUEST", "project needs in_dataset and out_dataset")
+            gdal.Warp(output, source, dstSRS=target)
+            return {"action": action, "output": output, "executed": True}
+        if action == "build_pyramids":
+            path = params.get("in_raster") or params.get("in_dataset")
+            gdal.BuildOverviews(path, [2, 4, 8, 16])
+            return {"action": action, "output": path, "executed": True}
+        if action == "calculate_statistics":
+            path = params.get("in_raster") or params.get("in_dataset")
+            dataset = gdal.Open(path)
+            if dataset is None:
+                raise bp.ProtocolError(400, "INVALID_REQUEST", "raster could not be opened")
+            stats = dataset.GetRasterBand(1).GetStatistics(True, True)
+            return {"action": action, "minimum": stats[0], "maximum": stats[1],
+                    "mean": stats[2], "stddev": stats[3], "executed": True}
+        raise bp.ProtocolError(400, "INVALID_REQUEST", "unsupported action")
+
+    # ------------------------------------------------------------------ dispatch
+    def handle(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        handlers = {
+            "/health": self.health,
+            "/status": self.status,
+            "/project/ensure": self.ensure_project,
+            "/project/save": self.save_project,
+            "/map/create": self.create_map,
+            "/map/add_layer": self.add_layer,
+            "/layer/style": self.style_layer,
+            "/layout/create": self.create_layout,
+            "/layout/assemble_academic": self.assemble_academic,
+            "/layout/assemble_multipanel": self.assemble_multipanel,
+            "/layout/add_picture": self.add_picture,
+            "/layout/inspect": self.inspect,
+            "/layout/tweak_element": self.tweak_element,
+            "/layout/batch_tweak": self.batch_tweak,
+            "/layout/export": self.export_layout,
+            "/layout/save_template": self.save_template,
+            "/arcpy/run": self.run_arcpy,
+        }
+        handler = handlers.get(path)
+        if handler is None:
+            raise bp.ProtocolError(404, "NOT_FOUND", "Unknown endpoint %s" % path)
+        return handler(payload)
