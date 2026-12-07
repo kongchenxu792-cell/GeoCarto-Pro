@@ -36,7 +36,7 @@ namespace GeoCartoBridge
             "/project/ensure", "/map/create", "/map/add_layer", "/layout/create", "/layout/export",
             "/project/save", "/arcpy/run", "/layer/style", "/layout/assemble_academic",
             "/layout/save_template", "/layout/assemble_multipanel", "/layout/tweak_element",
-            "/layout/add_picture",
+            "/layout/add_picture", "/layout/inspect", "/layout/batch_tweak",
         };
 
         /// <summary>The style kinds accepted by POST /layer/style.</summary>

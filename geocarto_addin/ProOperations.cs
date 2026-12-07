@@ -1125,31 +1125,216 @@ namespace GeoCartoBridge
         /// millimetre placement/size, text content and visibility.  Runs on the MCT and optionally
         /// mirrors relative moves and visibility onto an existing "&lt;name&gt;_background" box.
         /// </summary>
+        // ---------------------------------------------------------------- layout/inspect ----
+        /// <summary>
+        /// Read every element of an existing layout (or the active layout view when no name is given)
+        /// with its kind, page rectangle and the type-specific properties needed for an in-place edit.
+        /// </summary>
+        public Task<object> InspectLayoutAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.OptionalText(body, "layout_name");
+            return QueuedTask.Run<object>(async () =>
+            {
+                var project = RequireProject();
+                Layout? layout = null;
+                if (!string.IsNullOrWhiteSpace(layoutName))
+                {
+                    var item = project.GetItems<LayoutProjectItem>()
+                        .FirstOrDefault(i => i.Name == layoutName!.Trim());
+                    layout = item?.GetLayout();
+                }
+                else
+                {
+                    layout = await OnUiThreadFuncAsync(() => LayoutView.Active?.Layout);
+                }
+                if (layout == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              string.IsNullOrWhiteSpace(layoutName)
+                                                  ? "No active layout view and no layout_name was provided"
+                                                  : "Layout '" + layoutName + "' does not exist");
+                }
+                var page = layout.GetPage();
+                var elements = layout.GetElementsAsFlattenedList()
+                    .Select(element => LayoutEditEngine.Describe(layout, element)).ToList();
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["page_width_mm"] = page.Width,
+                    ["page_height_mm"] = page.Height,
+                    ["element_count"] = elements.Count,
+                    ["elements"] = elements,
+                };
+            });
+        }
+
+        // ---------------------------------------------------------------- layout/batch_tweak ----
+        /// <summary>
+        /// Apply a list of in-place edits to the same layout inside one QueuedTask transaction.
+        /// Every edit can select one name, a name array, or a kind/prefix/suffix filter.
+        /// </summary>
+        public Task<object> BatchTweakLayoutAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("edits", out var editsElement)
+                || editsElement.ValueKind != JsonValueKind.Array || editsElement.GetArrayLength() == 0)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "edits must be a non-empty array");
+            }
+            var edits = new List<LayoutEdit>();
+            var index = 0;
+            foreach (var editElement in editsElement.EnumerateArray())
+            {
+                if (editElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "] must be an object");
+                }
+                var edit = LayoutEdit.Parse(editElement, true);
+                var selectorCount = (edit.ElementName != null ? 1 : 0)
+                                    + (edit.ElementNames != null ? 1 : 0)
+                                    + (edit.MatchKind != null ? 1 : 0);
+                if (selectorCount != 1)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "] needs exactly one of element_name, element_names or match_kind");
+                }
+                if (edit.MatchKind == null && (edit.MatchPrefix != null || edit.MatchSuffix != null))
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "].match_prefix/suffix require match_kind");
+                }
+                if (edit.MatchKind != null)
+                {
+                    var kind = edit.MatchKind.Trim().ToLowerInvariant();
+                    if (kind != "text" && kind != "legend" && kind != "scalebar" && kind != "north_arrow"
+                        && kind != "map_frame" && kind != "picture" && kind != "graphic")
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "edits[" + index + "].match_kind is not a supported element kind");
+                    }
+                    edit.SetMatchKind(kind);
+                }
+                if (edit.ElementNames != null && edit.ElementNames.Count == 0)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "].element_names must not be empty");
+                }
+                edits.Add(edit);
+                index++;
+            }
+            return QueuedTask.Run<object>(() =>
+            {
+                var project = RequireProject();
+                var item = project.GetItems<LayoutProjectItem>().FirstOrDefault(i => i.Name == layoutName);
+                if (item == null)
+                {
+                    throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                              "Layout '" + layoutName + "' does not exist");
+                }
+                var layout = item.GetLayout();
+                if (layout == null)
+                {
+                    throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                              "Layout '" + layoutName + "' could not be opened");
+                }
+                var results = new List<Dictionary<string, object?>>();
+                var warnings = new List<string>();
+                var touched = new HashSet<string>(StringComparer.Ordinal);
+                var editIndex = 0;
+                foreach (var edit in edits)
+                {
+                    var targets = ResolveBatchTargets(layout, edit, editIndex, warnings);
+                    if (targets.Count == 0)
+                    {
+                        warnings.Add("edit " + editIndex + " matched no layout elements");
+                        editIndex++;
+                        continue;
+                    }
+                    foreach (var target in targets)
+                    {
+                        var edited = LayoutEditEngine.Apply(layout, target, edit, warnings);
+                        var bounds = edited.GetBounds(true);
+                        results.Add(new Dictionary<string, object?>
+                        {
+                            ["element"] = edited.Name,
+                            ["kind"] = LayoutEditEngine.Kind(edited),
+                            ["x_mm"] = bounds.XMin,
+                            ["y_mm"] = bounds.YMin,
+                            ["width_mm"] = bounds.Width,
+                            ["height_mm"] = bounds.Height,
+                            ["visible"] = edited.IsVisible,
+                            ["tweaked"] = true,
+                        });
+                        touched.Add(edited.Name);
+                    }
+                    editIndex++;
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["layout"] = layout.Name,
+                    ["tweaked_count"] = touched.Count,
+                    ["results"] = results,
+                    ["warnings"] = warnings,
+                };
+            });
+        }
+
+        private static List<Element> ResolveBatchTargets(Layout layout, LayoutEdit edit, int editIndex,
+                                                         List<string> warnings)
+        {
+            var all = layout.GetElementsAsFlattenedList().ToList();
+            if (edit.ElementName != null)
+            {
+                var exact = layout.FindElement(edit.ElementName);
+                if (exact == null)
+                {
+                    warnings.Add("edit " + editIndex + ": element '" + edit.ElementName + "' does not exist");
+                    return new List<Element>();
+                }
+                return new List<Element> { exact };
+            }
+            if (edit.ElementNames != null)
+            {
+                var found = new List<Element>();
+                foreach (var name in edit.ElementNames)
+                {
+                    var exact = layout.FindElement(name);
+                    if (exact == null)
+                    {
+                        warnings.Add("edit " + editIndex + ": element '" + name + "' does not exist");
+                        continue;
+                    }
+                    found.Add(exact);
+                }
+                return found;
+            }
+            if (edit.MatchKind == null)
+            {
+                return new List<Element>();
+            }
+            return all.Where(element =>
+            {
+                if (!string.Equals(LayoutEditEngine.Kind(element), edit.MatchKind, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                var name = element.Name ?? string.Empty;
+                if (edit.MatchPrefix != null
+                    && !name.StartsWith(edit.MatchPrefix, StringComparison.OrdinalIgnoreCase)) return false;
+                if (edit.MatchSuffix != null
+                    && !name.EndsWith(edit.MatchSuffix, StringComparison.OrdinalIgnoreCase)) return false;
+                return true;
+            }).ToList();
+        }
+
+        // -------------------------------------------------------------- layout/tweak_element ----
         public Task<object> TweakLayoutElementAsync(JsonElement body)
         {
             var layoutName = BridgeBody.RequiredText(body, "layout_name");
             var elementName = BridgeBody.RequiredText(body, "element_name");
-            var includeBackground = BridgeBody.Boolean(body, "include_background", true);
-            var dx = BridgeBody.OptionalNumber(body, "dx_mm");
-            var dy = BridgeBody.OptionalNumber(body, "dy_mm");
-            var absoluteX = BridgeBody.OptionalNumber(body, "x_mm");
-            var absoluteY = BridgeBody.OptionalNumber(body, "y_mm");
-            var absoluteWidth = BridgeBody.OptionalNumber(body, "width_mm");
-            var absoluteHeight = BridgeBody.OptionalNumber(body, "height_mm");
-            var text = BridgeBody.OptionalText(body, "text");
-            var visible = BridgeBody.OptionalBoolean(body, "visible");
-            if (dx == null && dy == null && absoluteX == null && absoluteY == null
-                && absoluteWidth == null && absoluteHeight == null && text == null && visible == null)
-            {
-                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
-                                          "at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, text, visible is required");
-            }
-            if ((absoluteWidth.HasValue && absoluteWidth.Value <= 0.0)
-                || (absoluteHeight.HasValue && absoluteHeight.Value <= 0.0))
-            {
-                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
-                                          "width_mm and height_mm must be positive");
-            }
+            var edit = LayoutEdit.Parse(body, true);
             return QueuedTask.Run<object>(() =>
             {
                 var project = RequireProject();
@@ -1175,83 +1360,23 @@ namespace GeoCartoBridge
                                               "Element '" + elementName + "' does not exist in layout '"
                                               + layout.Name + "'." + suffix);
                 }
-
-                var textElement = element as TextElement;
-                if (text != null && textElement == null)
-                {
-                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
-                                              "'" + elementName + "' is not a text element; text can only be changed on title/source_note/crs_note elements");
-                }
-
-                var bounds = element.GetBounds(true);
-                var targetX = bounds.XMin;
-                var targetY = bounds.YMin;
-                var targetWidth = bounds.Width;
-                var targetHeight = bounds.Height;
-                if (dx.HasValue) targetX += dx.Value;
-                if (dy.HasValue) targetY += dy.Value;
-                if (absoluteX.HasValue) targetX = absoluteX.Value;
-                if (absoluteY.HasValue) targetY = absoluteY.Value;
-                if (absoluteWidth.HasValue) targetWidth = absoluteWidth.Value;
-                if (absoluteHeight.HasValue) targetHeight = absoluteHeight.Value;
-                if (Math.Abs(targetWidth - bounds.Width) > 1e-6) element.SetWidth(targetWidth);
-                if (Math.Abs(targetHeight - bounds.Height) > 1e-6) element.SetHeight(targetHeight);
-                var deltaX = targetX - bounds.XMin;
-                var deltaY = targetY - bounds.YMin;
-                if (Math.Abs(deltaX) > 1e-6) element.SetX(targetX);
-                if (Math.Abs(deltaY) > 1e-6) element.SetY(targetY);
-
+                var warnings = new List<string>();
+                var edited = LayoutEditEngine.Apply(layout, element, edit, warnings);
+                var finalBounds = edited.GetBounds(true);
                 string? currentText = null;
-                if (textElement != null)
+                if (edited is TextElement)
                 {
-                    var properties = textElement.TextProperties;
-                    currentText = properties?.Text;
-                    if (text != null)
-                    {
-                        if (properties == null)
-                        {
-                            throw new BridgeException(500, BridgeContract.Codes.InternalError,
-                                                      "Text element '" + elementName + "' has no text properties");
-                        }
-                        properties.Text = text;
-                        textElement.SetTextProperties(properties);
-                        currentText = text;
-                    }
+                    currentText = (edited as GraphicElement)?.GetGraphic() is CIMTextGraphic textGraphic ? textGraphic.Text : null;
                 }
-
-                if (visible.HasValue)
-                {
-                    element.SetVisible(visible.Value);
-                }
-                if (includeBackground)
-                {
-                    var background = layout.FindElement(elementName + "_background")
-                                     ?? layout.FindElement(elementName + "_bg");
-                    if (background != null)
-                    {
-                        var backgroundBounds = background.GetBounds(true);
-                        if (Math.Abs(deltaX) > 1e-6 || Math.Abs(deltaY) > 1e-6)
-                        {
-                            background.SetX(backgroundBounds.XMin + deltaX);
-                            background.SetY(backgroundBounds.YMin + deltaY);
-                        }
-                        if (visible.HasValue)
-                        {
-                            background.SetVisible(visible.Value);
-                        }
-                    }
-                }
-
-                var finalBounds = element.GetBounds(true);
                 return new Dictionary<string, object?>
                 {
                     ["layout"] = layout.Name,
-                    ["element"] = element.Name,
+                    ["element"] = edited.Name,
                     ["x_mm"] = finalBounds.XMin,
                     ["y_mm"] = finalBounds.YMin,
                     ["width_mm"] = finalBounds.Width,
                     ["height_mm"] = finalBounds.Height,
-                    ["visible"] = element.IsVisible,
+                    ["visible"] = edited.IsVisible,
                     ["text"] = currentText,
                     ["tweaked"] = true,
                 };
@@ -2024,6 +2149,17 @@ namespace GeoCartoBridge
                                           "The ArcGIS Pro UI thread is not available");
             }
             await application.Dispatcher.InvokeAsync(action).Task.Unwrap();
+        }
+
+        private static Task<T> OnUiThreadFuncAsync<T>(Func<T> func)
+        {
+            var application = ProApp.Current;
+            if (application == null)
+            {
+                throw new BridgeException(500, BridgeContract.Codes.InternalError,
+                                          "The ArcGIS Pro UI thread is not available");
+            }
+            return application.Dispatcher.InvokeAsync(func).Task;
         }
 
         /// <summary>

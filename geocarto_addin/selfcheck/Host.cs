@@ -66,6 +66,35 @@ namespace GeoCartoBridge.SelfCheck
             public bool Visible { get; set; } = true;
             public bool IsText { get; set; }
             public string? Text { get; set; }
+            public string Kind { get; set; } = "graphic";
+            public string FontName { get; set; } = "Arial";
+            public double FontSizePt { get; set; } = 10.0;
+            public bool Bold { get; set; }
+            public bool Italic { get; set; }
+            public int[] ColorRgb { get; set; } = new[] { 25, 25, 25 };
+            public string ScalebarStyle { get; set; } = "alternating_1";
+            public string ScalebarUnit { get; set; } = "kilometers";
+            public int Divisions { get; set; } = 4;
+            public int Subdivisions { get; set; } = 2;
+            public string NorthArrowStyle { get; set; } = "default";
+            public string LegendTitle { get; set; } = "图 例";
+            public int LegendColumns { get; set; } = 1;
+            public double LegendTitlePt { get; set; } = 11.0;
+            public double LegendItemPt { get; set; } = 9.0;
+            public bool LegendShowLayerName { get; set; } = true;
+            public bool LegendShowHeading { get; set; }
+            public List<string> LegendItems { get; set; } = new();
+            public double PatchWidth { get; set; } = 14.0;
+            public double PatchHeight { get; set; } = 7.5;
+            public double GraticuleSizePt { get; set; } = 9.5;
+            public string GraticuleFont { get; set; } = "Arial";
+            public double GraticuleInterval { get; set; } = 5.0;
+            public bool GraticuleVisible { get; set; } = true;
+
+            public FakeElement Clone()
+            {
+                return (FakeElement)MemberwiseClone();
+            }
         }
 
         public Task<object> HealthAsync()
@@ -541,31 +570,188 @@ namespace GeoCartoBridge.SelfCheck
             });
         }
 
+        public Task<object> InspectLayoutAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.OptionalText(body, "layout_name");
+            RequireProject();
+            if (string.IsNullOrWhiteSpace(layoutName) || !_layouts.TryGetValue(layoutName!, out var page))
+            {
+                throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                          "Layout '" + layoutName + "' does not exist");
+            }
+            var elements = new List<Dictionary<string, object?>>();
+            if (_layoutElements.TryGetValue(layoutName!, out var known))
+            {
+                foreach (var pair in known.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    var element = pair.Value;
+                    var data = new Dictionary<string, object?>
+                    {
+                        ["name"] = pair.Key,
+                        ["kind"] = element.Kind,
+                        ["visible"] = element.Visible,
+                        ["rect"] = new[] { element.X, element.Y, element.Width, element.Height },
+                    };
+                    if (element.Kind == "text")
+                    {
+                        data["text"] = element.Text;
+                        data["font_name"] = element.FontName;
+                        data["font_size_pt"] = element.FontSizePt;
+                        data["bold"] = element.Bold;
+                        data["italic"] = element.Italic;
+                        data["color_rgb"] = element.ColorRgb;
+                    }
+                    else if (element.Kind == "scalebar")
+                    {
+                        data["map_frame"] = "map_frame";
+                        data["unit"] = element.ScalebarUnit;
+                        data["divisions"] = element.Divisions;
+                        data["subdivisions"] = element.Subdivisions;
+                        data["font_name"] = element.FontName;
+                        data["font_size_pt"] = element.FontSizePt;
+                    }
+                    else if (element.Kind == "legend")
+                    {
+                        data["map_frame"] = "map_frame";
+                        data["title"] = element.LegendTitle;
+                        data["columns"] = element.LegendColumns;
+                        data["title_size_pt"] = element.LegendTitlePt;
+                        data["item_size_pt"] = element.LegendItemPt;
+                        data["items"] = element.LegendItems;
+                    }
+                    else if (element.Kind == "north_arrow")
+                    {
+                        data["map_frame"] = "map_frame";
+                    }
+                    else if (element.Kind == "map_frame")
+                    {
+                        data["map"] = "Demo";
+                        data["has_graticule"] = element.GraticuleVisible;
+                    }
+                    elements.Add(data);
+                }
+            }
+            return Task.FromResult((object)new Dictionary<string, object?>
+            {
+                ["layout"] = layoutName,
+                ["page_width_mm"] = page[0],
+                ["page_height_mm"] = page[1],
+                ["element_count"] = elements.Count,
+                ["elements"] = elements,
+            });
+        }
+
+        public Task<object> BatchTweakLayoutAsync(JsonElement body)
+        {
+            var layoutName = BridgeBody.RequiredText(body, "layout_name");
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("edits", out var editsElement)
+                || editsElement.ValueKind != JsonValueKind.Array || editsElement.GetArrayLength() == 0)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "edits must be a non-empty array");
+            }
+            RequireProject();
+            if (!_layoutElements.TryGetValue(layoutName, out var elements))
+            {
+                throw new BridgeException(404, BridgeContract.Codes.LayoutNotFound,
+                                          "Layout '" + layoutName + "' does not exist");
+            }
+            var results = new List<Dictionary<string, object?>>();
+            var warnings = new List<string>();
+            var touched = new HashSet<string>(StringComparer.Ordinal);
+            var index = 0;
+            foreach (var editElement in editsElement.EnumerateArray())
+            {
+                if (editElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "] must be an object");
+                }
+                var edit = LayoutEdit.Parse(editElement, true);
+                var selectorCount = (edit.ElementName != null ? 1 : 0)
+                                    + (edit.ElementNames != null ? 1 : 0)
+                                    + (edit.MatchKind != null ? 1 : 0);
+                if (selectorCount != 1)
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "] needs exactly one selector");
+                }
+                if (edit.MatchKind == null && (edit.MatchPrefix != null || edit.MatchSuffix != null))
+                {
+                    throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                              "edits[" + index + "].match_prefix/suffix require match_kind");
+                }
+                var targets = new List<KeyValuePair<string, FakeElement>>();
+                if (edit.ElementName != null)
+                {
+                    if (elements.TryGetValue(edit.ElementName, out var one)) targets.Add(new(edit.ElementName, one));
+                }
+                else if (edit.ElementNames != null)
+                {
+                    foreach (var name in edit.ElementNames)
+                    {
+                        if (elements.TryGetValue(name, out var one)) targets.Add(new(name, one));
+                        else warnings.Add("edit " + index + ": element '" + name + "' does not exist");
+                    }
+                }
+                else
+                {
+                    var kind = edit.MatchKind!.Trim().ToLowerInvariant();
+                    if (kind != "text" && kind != "legend" && kind != "scalebar" && kind != "north_arrow"
+                        && kind != "map_frame" && kind != "picture" && kind != "graphic")
+                    {
+                        throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                                  "edits[" + index + "].match_kind is not a supported element kind");
+                    }
+                    foreach (var pair in elements)
+                    {
+                        if (!string.Equals(pair.Value.Kind, kind, StringComparison.OrdinalIgnoreCase)) continue;
+                        var name = pair.Key;
+                        if (edit.MatchPrefix != null && !name.StartsWith(edit.MatchPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (edit.MatchSuffix != null && !name.EndsWith(edit.MatchSuffix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        targets.Add(pair);
+                    }
+                }
+                if (targets.Count == 0)
+                {
+                    warnings.Add("edit " + index + " matched no layout elements");
+                    index++;
+                    continue;
+                }
+                foreach (var target in targets)
+                {
+                    ApplyFakeEdit(elements, target.Key, target.Value, edit);
+                    results.Add(new Dictionary<string, object?>
+                    {
+                        ["element"] = target.Key,
+                        ["kind"] = target.Value.Kind,
+                        ["x_mm"] = target.Value.X,
+                        ["y_mm"] = target.Value.Y,
+                        ["width_mm"] = target.Value.Width,
+                        ["height_mm"] = target.Value.Height,
+                        ["visible"] = target.Value.Visible,
+                        ["tweaked"] = true,
+                    });
+                    touched.Add(target.Key);
+                }
+                index++;
+            }
+            return Task.FromResult((object)new Dictionary<string, object?>
+            {
+                ["layout"] = layoutName,
+                ["tweaked_count"] = touched.Count,
+                ["results"] = results,
+                ["warnings"] = warnings,
+            });
+        }
+
         public Task<object> TweakLayoutElementAsync(JsonElement body)
         {
             var layoutName = BridgeBody.RequiredText(body, "layout_name");
             var elementName = BridgeBody.RequiredText(body, "element_name");
-            var includeBackground = BridgeBody.Boolean(body, "include_background", true);
-            var dx = BridgeBody.OptionalNumber(body, "dx_mm");
-            var dy = BridgeBody.OptionalNumber(body, "dy_mm");
-            var absoluteX = BridgeBody.OptionalNumber(body, "x_mm");
-            var absoluteY = BridgeBody.OptionalNumber(body, "y_mm");
-            var absoluteWidth = BridgeBody.OptionalNumber(body, "width_mm");
-            var absoluteHeight = BridgeBody.OptionalNumber(body, "height_mm");
-            var text = BridgeBody.OptionalText(body, "text");
-            var visible = BridgeBody.OptionalBoolean(body, "visible");
-            if (dx == null && dy == null && absoluteX == null && absoluteY == null
-                && absoluteWidth == null && absoluteHeight == null && text == null && visible == null)
-            {
-                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
-                                          "at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, text, visible is required");
-            }
-            if ((absoluteWidth.HasValue && absoluteWidth.Value <= 0.0)
-                || (absoluteHeight.HasValue && absoluteHeight.Value <= 0.0))
-            {
-                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
-                                          "width_mm and height_mm must be positive");
-            }
+            var edit = LayoutEdit.Parse(body, true);
             RequireProject();
             if (!_layouts.ContainsKey(layoutName))
             {
@@ -583,44 +769,7 @@ namespace GeoCartoBridge.SelfCheck
                                           + layoutName + "'."
                                           + (available.Length == 0 ? string.Empty : " Available elements: " + available));
             }
-            var oldX = element.X;
-            var oldY = element.Y;
-            var x = element.X;
-            var y = element.Y;
-            var width = element.Width;
-            var height = element.Height;
-            if (dx.HasValue) x += dx.Value;
-            if (dy.HasValue) y += dy.Value;
-            if (absoluteX.HasValue) x = absoluteX.Value;
-            if (absoluteY.HasValue) y = absoluteY.Value;
-            if (absoluteWidth.HasValue) width = absoluteWidth.Value;
-            if (absoluteHeight.HasValue) height = absoluteHeight.Value;
-            if (text != null && !element.IsText)
-            {
-                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
-                                          "'" + elementName + "' is not a text element; text can only be changed on title/source_note/crs_note elements");
-            }
-            var deltaX = x - oldX;
-            var deltaY = y - oldY;
-            element.X = x;
-            element.Y = y;
-            element.Width = width;
-            element.Height = height;
-            if (text != null) element.Text = text;
-            if (visible.HasValue) element.Visible = visible.Value;
-            if (includeBackground)
-            {
-                if (!elements.TryGetValue(elementName + "_background", out var background))
-                {
-                    elements.TryGetValue(elementName + "_bg", out background);
-                }
-                if (background != null)
-                {
-                    background.X += deltaX;
-                    background.Y += deltaY;
-                    if (visible.HasValue) background.Visible = visible.Value;
-                }
-            }
+            ApplyFakeEdit(elements, elementName, element, edit);
             return Task.FromResult((object)new Dictionary<string, object?>
             {
                 ["layout"] = layoutName,
@@ -633,6 +782,62 @@ namespace GeoCartoBridge.SelfCheck
                 ["text"] = element.Text,
                 ["tweaked"] = true,
             });
+        }
+
+        private static void ApplyFakeEdit(Dictionary<string, FakeElement> elements, string name,
+                                          FakeElement element, LayoutEdit edit)
+        {
+            if (edit.Text != null && !element.IsText)
+            {
+                throw new BridgeException(400, BridgeContract.Codes.InvalidRequest,
+                                          "'" + name + "' is not a text element");
+            }
+            var oldX = element.X;
+            var oldY = element.Y;
+            if (edit.Dx.HasValue) element.X += edit.Dx.Value;
+            if (edit.Dy.HasValue) element.Y += edit.Dy.Value;
+            if (edit.X.HasValue) element.X = edit.X.Value;
+            if (edit.Y.HasValue) element.Y = edit.Y.Value;
+            if (edit.Width.HasValue) element.Width = edit.Width.Value;
+            if (edit.Height.HasValue) element.Height = edit.Height.Value;
+            if (edit.Text != null) element.Text = edit.Text;
+            if (edit.FontName != null) element.FontName = edit.FontName;
+            if (edit.FontSizePt.HasValue) element.FontSizePt = edit.FontSizePt.Value;
+            if (edit.Bold.HasValue) element.Bold = edit.Bold.Value;
+            if (edit.Italic.HasValue) element.Italic = edit.Italic.Value;
+            if (edit.ColorRgb != null) element.ColorRgb = edit.ColorRgb;
+            if (edit.ScalebarStyle != null) element.ScalebarStyle = edit.ScalebarStyle;
+            if (edit.ScalebarUnit != null) element.ScalebarUnit = edit.ScalebarUnit;
+            if (edit.ScalebarDivisions.HasValue) element.Divisions = edit.ScalebarDivisions.Value;
+            if (edit.ScalebarSubdivisions.HasValue) element.Subdivisions = edit.ScalebarSubdivisions.Value;
+            if (edit.NorthArrowStyle != null) element.NorthArrowStyle = edit.NorthArrowStyle;
+            if (edit.LegendTitle != null) element.LegendTitle = edit.LegendTitle;
+            if (edit.LegendColumns.HasValue) element.LegendColumns = edit.LegendColumns.Value;
+            if (edit.LegendTitlePt.HasValue) element.LegendTitlePt = edit.LegendTitlePt.Value;
+            if (edit.LegendItemPt.HasValue) element.LegendItemPt = edit.LegendItemPt.Value;
+            if (edit.LegendShowLayerName.HasValue) element.LegendShowLayerName = edit.LegendShowLayerName.Value;
+            if (edit.LegendShowHeading.HasValue) element.LegendShowHeading = edit.LegendShowHeading.Value;
+            if (edit.LegendExcludeLayers != null) element.LegendItems = element.LegendItems.Where(i => !edit.LegendExcludeLayers.Contains(i)).ToList();
+            if (edit.PatchWidthPt.HasValue) element.PatchWidth = edit.PatchWidthPt.Value;
+            if (edit.PatchHeightPt.HasValue) element.PatchHeight = edit.PatchHeightPt.Value;
+            if (edit.GraticuleSizePt.HasValue) element.GraticuleSizePt = edit.GraticuleSizePt.Value;
+            if (edit.GraticuleFont != null) element.GraticuleFont = edit.GraticuleFont;
+            if (edit.GraticuleInterval.HasValue) element.GraticuleInterval = edit.GraticuleInterval.Value;
+            if (edit.GraticuleVisible.HasValue) element.GraticuleVisible = edit.GraticuleVisible.Value;
+            if (edit.Visible.HasValue) element.Visible = edit.Visible.Value;
+            if (edit.IncludeBackground)
+            {
+                if (!elements.TryGetValue(name + "_background", out var background))
+                {
+                    elements.TryGetValue(name + "_bg", out background);
+                }
+                if (background != null && background != element)
+                {
+                    background.X += element.X - oldX;
+                    background.Y += element.Y - oldY;
+                    if (edit.Visible.HasValue) background.Visible = edit.Visible.Value;
+                }
+            }
         }
 
         public Task<object> AddLayoutPictureAsync(JsonElement body)
@@ -717,11 +922,7 @@ namespace GeoCartoBridge.SelfCheck
 
         private static FakeElement CloneElement(FakeElement source)
         {
-            return new FakeElement
-            {
-                X = source.X, Y = source.Y, Width = source.Width, Height = source.Height,
-                Visible = source.Visible, IsText = source.IsText, Text = source.Text,
-            };
+            return source.Clone();
         }
 
         private void SeedAcademicElements(AcademicLayoutOptions options, List<string> created)
@@ -766,6 +967,7 @@ namespace GeoCartoBridge.SelfCheck
                     elements[name + "_background"] = CloneElement(source);
                 }
             }
+            foreach (var pair in elements) pair.Value.Kind = KindFromName(pair.Key, pair.Value.IsText);
             _layoutElements[options.LayoutName] = elements;
         }
 
@@ -803,7 +1005,23 @@ namespace GeoCartoBridge.SelfCheck
                     IsText = true, Text = options.Title,
                 };
             }
+            foreach (var pair in elements) pair.Value.Kind = KindFromName(pair.Key, pair.Value.IsText);
             _layoutElements[options.LayoutName] = elements;
+        }
+
+        private static string KindFromName(string name, bool isText)
+        {
+            if (isText) return "text";
+            if (name == null) return "graphic";
+            if (name == "map_frame" || name == "locator_frame" || name.EndsWith("_frame", StringComparison.Ordinal))
+                return "map_frame";
+            if (name.EndsWith("_background", StringComparison.Ordinal) || name.EndsWith("_bg", StringComparison.Ordinal))
+                return "graphic";
+            if (name.StartsWith("legend", StringComparison.Ordinal)) return "legend";
+            if (name.StartsWith("scalebar", StringComparison.Ordinal)) return "scalebar";
+            if (name.StartsWith("north_arrow", StringComparison.Ordinal)) return "north_arrow";
+            if (name.StartsWith("picture", StringComparison.Ordinal)) return "picture";
+            return "graphic";
         }
 
         private static void SeedPlacement(Dictionary<string, FakeElement> elements,

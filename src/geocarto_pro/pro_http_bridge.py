@@ -467,6 +467,127 @@ def _template_style_payload(value):
     return result
 
 
+
+
+_LAYOUT_EDIT_KEYS = (
+    'dx_mm', 'dy_mm', 'x_mm', 'y_mm', 'width_mm', 'height_mm', 'text', 'visible',
+    'font_name', 'font_size_pt', 'bold', 'italic', 'color_rgb',
+    'scalebar_style', 'scalebar_unit', 'scalebar_divisions', 'scalebar_subdivisions',
+    'north_arrow_style', 'legend_title', 'legend_title_pt', 'legend_item_pt',
+    'legend_columns', 'legend_show_layer_name', 'legend_show_heading',
+    'legend_exclude_layers', 'patch_width_pt', 'patch_height_pt',
+    'graticule_size_pt', 'graticule_font', 'graticule_interval', 'graticule_visible',
+)
+
+
+def _layout_edit_payload(body):
+    """Validate one in-place layout edit and return its normalised request fields."""
+    if not isinstance(body, dict):
+        raise ValueError('layout edit must be an object')
+    result = {}
+    for key in ('dx_mm', 'dy_mm', 'x_mm', 'y_mm', 'width_mm', 'height_mm'):
+        value = body.get(key)
+        if value is None:
+            continue
+        if not _is_number(value):
+            raise ValueError('%s must be a finite number or null' % key)
+        result[key] = float(value)
+    for key in ('width_mm', 'height_mm'):
+        if key in result and result[key] <= 0:
+            raise ValueError('%s must be positive' % key)
+
+    text = body.get('text')
+    if text is not None and not isinstance(text, str):
+        raise ValueError('text must be a string or null')
+    if text is not None:
+        result['text'] = text
+    visible = body.get('visible')
+    if visible is not None:
+        if not isinstance(visible, bool):
+            raise ValueError('visible must be a boolean or null')
+        result['visible'] = visible
+    include_background = body.get('include_background', True)
+    if not isinstance(include_background, bool):
+        raise ValueError('include_background must be a boolean')
+    result['include_background'] = include_background
+
+    for key in ('font_name', 'graticule_font'):
+        value = body.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError('%s must be a non-empty string or null' % key)
+        result[key] = value.strip()
+
+    for key in ('font_size_pt', 'legend_title_pt', 'legend_item_pt', 'patch_width_pt',
+                'patch_height_pt', 'graticule_size_pt', 'graticule_interval'):
+        value = body.get(key)
+        if value is None:
+            continue
+        if not _is_number(value) or value <= 0:
+            raise ValueError('%s must be a positive number or null' % key)
+        result[key] = float(value)
+
+    for key in ('bold', 'italic', 'legend_show_layer_name', 'legend_show_heading', 'graticule_visible'):
+        value = body.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, bool):
+            raise ValueError('%s must be a boolean or null' % key)
+        result[key] = value
+
+    color = body.get('color_rgb')
+    if color is not None:
+        if not _valid_rgb(color):
+            raise ValueError('color_rgb must be three integers in 0..255 or null')
+        result['color_rgb'] = [int(channel) for channel in color]
+
+    for key, minimum in (('scalebar_divisions', 1), ('scalebar_subdivisions', 0),
+                         ('legend_columns', 1)):
+        value = body.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError('%s must be an integer >= %d or null' % (key, minimum))
+        result[key] = value
+
+    style = body.get('scalebar_style')
+    if style is not None:
+        if not isinstance(style, str) or not style.strip():
+            raise ValueError('scalebar_style must be a non-empty string or null')
+        result['scalebar_style'] = style.strip()
+    unit = body.get('scalebar_unit')
+    if unit is not None:
+        if not isinstance(unit, str) or unit.strip().lower() not in ('kilometers', 'meters'):
+            raise ValueError('scalebar_unit must be kilometers, meters or null')
+        result['scalebar_unit'] = unit.strip().lower()
+    arrow = body.get('north_arrow_style')
+    if arrow is not None:
+        if not isinstance(arrow, str) or not arrow.strip():
+            raise ValueError('north_arrow_style must be a non-empty string or null')
+        result['north_arrow_style'] = arrow.strip()
+    title = body.get('legend_title')
+    if title is not None:
+        if not isinstance(title, str):
+            raise ValueError('legend_title must be a string or null')
+        result['legend_title'] = title
+    excludes = body.get('legend_exclude_layers')
+    if excludes is not None:
+        if not isinstance(excludes, (list, tuple)):
+            raise ValueError('legend_exclude_layers must be an array of layer names or null')
+        cleaned = []
+        for value in excludes:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError('legend_exclude_layers must contain only non-empty strings')
+            cleaned.append(value.strip())
+        result['legend_exclude_layers'] = cleaned
+
+    if not any(key not in ('include_background',) for key in result):
+        raise ValueError('at least one position, text, visibility or style field is required')
+    result['include_background'] = include_background
+    return result
+
+
 def _academic_payload(body):
     """Validate and normalise a ``/layout/assemble_academic`` body; raises ValueError."""
     if not isinstance(body, dict):
@@ -967,6 +1088,51 @@ class ProHttpBridgeClient:
         """``POST /project/save``: save the active project."""
         return self._request('POST', '/project/save', {}, step_desc=step_desc)
 
+    def inspect_layout(self, layout_name=None, step_desc=None):
+        """``POST /layout/inspect``: describe every element of an existing layout."""
+        body = {}
+        if layout_name is not None:
+            if not isinstance(layout_name, str) or not layout_name.strip():
+                raise ValueError('layout_name must be a non-empty string or null')
+            body['layout_name'] = layout_name.strip()
+        return self._request('POST', '/layout/inspect', body, step_desc=step_desc)
+
+    def batch_tweak_layout(self, layout_name, edits, step_desc=None):
+        """``POST /layout/batch_tweak``: apply many in-place edits in one Pro transaction."""
+        if not isinstance(layout_name, str) or not layout_name.strip():
+            raise ValueError('layout_name must be a non-empty string')
+        if not isinstance(edits, (list, tuple)) or not edits:
+            raise ValueError('edits must be a non-empty array')
+        cleaned = []
+        for index, edit in enumerate(edits):
+            if not isinstance(edit, dict):
+                raise ValueError('edits[%d] must be an object' % index)
+            selectors = [key for key in ('element_name', 'element_names', 'match_kind') if edit.get(key) is not None]
+            if len(selectors) != 1:
+                raise ValueError('edits[%d] needs exactly one of element_name, element_names or match_kind' % index)
+            if edit.get('match_kind') is None and (edit.get('match_prefix') is not None
+                                                    or edit.get('match_suffix') is not None):
+                raise ValueError('edits[%d].match_prefix/suffix require match_kind' % index)
+            payload = _layout_edit_payload(edit)
+            for key in selectors + ['match_prefix', 'match_suffix']:
+                if edit.get(key) is not None:
+                    payload[key] = edit[key]
+            if payload.get('element_names') is not None:
+                names = payload['element_names']
+                if not isinstance(names, (list, tuple)) or not names:
+                    raise ValueError('edits[%d].element_names must be a non-empty array' % index)
+                payload['element_names'] = list(names)
+            if payload.get('match_kind') is not None:
+                kind = str(payload['match_kind']).strip().lower()
+                if kind not in ('text', 'legend', 'scalebar', 'north_arrow', 'map_frame',
+                                'picture', 'graphic'):
+                    raise ValueError('edits[%d].match_kind is not a supported element kind' % index)
+                payload['match_kind'] = kind
+            cleaned.append(payload)
+        return self._request('POST', '/layout/batch_tweak',
+                             {'layout_name': layout_name.strip(), 'edits': cleaned},
+                             step_desc=step_desc)
+
     def style_layer(self, map_name, layer_name, style_kind, breaks=None, labels=None,
                     colors=None, unique_values=None, outline_rgb=None, outline_width_pt=None,
                     transparency=0.0, resampling=None, blend_mode=None, fill_rgb=None,
@@ -1113,13 +1279,20 @@ class ProHttpBridgeClient:
 
     def tweak_layout_element(self, layout_name, element_name, dx_mm=None, dy_mm=None,
                              x_mm=None, y_mm=None, width_mm=None, height_mm=None,
-                             text=None, visible=None, include_background=True, step_desc=None):
-        """``POST /layout/tweak_element``: nudge one existing element without re-assembling.
+                             text=None, visible=None, include_background=True,
+                             font_name=None, font_size_pt=None, bold=None, italic=None,
+                             color_rgb=None, scalebar_style=None, scalebar_unit=None,
+                             scalebar_divisions=None, scalebar_subdivisions=None,
+                             north_arrow_style=None, legend_title=None, legend_title_pt=None,
+                             legend_item_pt=None, legend_columns=None, legend_show_layer_name=None,
+                             legend_show_heading=None, legend_exclude_layers=None,
+                             patch_width_pt=None, patch_height_pt=None, graticule_size_pt=None,
+                             graticule_font=None, graticule_interval=None, graticule_visible=None,
+                             step_desc=None):
+        """``POST /layout/tweak_element``: edit position, text or native style in place.
 
-        ``dx_mm``/``dy_mm`` move the element relatively, ``x_mm``/``y_mm``/``width_mm``/``height_mm``
-        place or resize it absolutely, ``text`` rewrites a text element and ``visible`` toggles it.
-        At least one of those fields is required.  ``include_background`` (default true) mirrors a
-        relative move and the visibility onto an existing ``<element_name>_background`` box.
+        The original position/text/visibility fields are unchanged.  The style fields apply to the
+        matching native element type (text, scale bar, north arrow, legend or map frame graticule).
         """
         if not isinstance(layout_name, str) or not layout_name.strip():
             raise ValueError('layout_name must be a non-empty string')
@@ -1127,32 +1300,26 @@ class ProHttpBridgeClient:
             raise ValueError('element_name must be a non-empty string')
         if not isinstance(include_background, bool):
             raise ValueError('include_background must be a boolean')
-        payload = {
-            'layout_name': layout_name.strip(),
-            'element_name': element_name.strip(),
-            'include_background': include_background,
+        raw = {
+            'dx_mm': dx_mm, 'dy_mm': dy_mm, 'x_mm': x_mm, 'y_mm': y_mm,
+            'width_mm': width_mm, 'height_mm': height_mm, 'text': text,
+            'visible': visible, 'include_background': include_background,
+            'font_name': font_name, 'font_size_pt': font_size_pt, 'bold': bold,
+            'italic': italic, 'color_rgb': color_rgb, 'scalebar_style': scalebar_style,
+            'scalebar_unit': scalebar_unit, 'scalebar_divisions': scalebar_divisions,
+            'scalebar_subdivisions': scalebar_subdivisions,
+            'north_arrow_style': north_arrow_style, 'legend_title': legend_title,
+            'legend_title_pt': legend_title_pt, 'legend_item_pt': legend_item_pt,
+            'legend_columns': legend_columns, 'legend_show_layer_name': legend_show_layer_name,
+            'legend_show_heading': legend_show_heading,
+            'legend_exclude_layers': legend_exclude_layers,
+            'patch_width_pt': patch_width_pt, 'patch_height_pt': patch_height_pt,
+            'graticule_size_pt': graticule_size_pt, 'graticule_font': graticule_font,
+            'graticule_interval': graticule_interval, 'graticule_visible': graticule_visible,
         }
-        for key, value in (('dx_mm', dx_mm), ('dy_mm', dy_mm), ('x_mm', x_mm), ('y_mm', y_mm),
-                           ('width_mm', width_mm), ('height_mm', height_mm)):
-            if value is None:
-                continue
-            if not _is_number(value):
-                raise ValueError('%s must be a finite number' % key)
-            payload[key] = float(value)
-        if (width_mm is not None and width_mm <= 0) or (height_mm is not None and height_mm <= 0):
-            raise ValueError('width_mm and height_mm must be positive')
-        if text is not None:
-            if not isinstance(text, str):
-                raise ValueError('text must be a string or None')
-            payload['text'] = text
-        if visible is not None:
-            if not isinstance(visible, bool):
-                raise ValueError('visible must be a boolean or None')
-            payload['visible'] = visible
-        if not any(key in payload for key in ('dx_mm', 'dy_mm', 'x_mm', 'y_mm',
-                                              'width_mm', 'height_mm', 'text', 'visible')):
-            raise ValueError('at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, '
-                             'text, visible is required')
+        payload = _layout_edit_payload(raw)
+        payload['layout_name'] = layout_name.strip()
+        payload['element_name'] = element_name.strip()
         return self._request('POST', '/layout/tweak_element', payload, step_desc=step_desc)
 
     def save_layout_template(self, layout_name, output_path, step_desc=None):
@@ -1289,29 +1456,40 @@ class _MockBridgeHandler(BaseHTTPRequestHandler):
         self._dispatch('POST')
 
 
-def _mock_element(rect=None, width=60.0, height=30.0, text=None, is_text=False):
-    """In-memory layout element used by the mock /layout/tweak_element route."""
+def _mock_element(rect=None, width=60.0, height=30.0, text=None, is_text=False, kind=None):
+    """In-memory layout element used by the mock layout inspection/edit routes."""
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
         x, y, w, h = (float(value) for value in rect)
     else:
         x, y, w, h = 20.0, 20.0, float(width), float(height)
-    return {'x': x, 'y': y, 'width': w, 'height': h,
-            'visible': True, 'text': text, 'is_text': bool(is_text)}
+    return {
+        'x': x, 'y': y, 'width': w, 'height': h, 'visible': True,
+        'text': text, 'is_text': bool(is_text), 'kind': kind or ('text' if is_text else 'graphic'),
+        'font_name': 'Arial', 'font_size_pt': 10.0, 'bold': False, 'italic': False,
+        'color_rgb': [25, 25, 25], 'scalebar_style': 'alternating_1',
+        'scalebar_unit': 'kilometers', 'divisions': 4, 'subdivisions': 2,
+        'north_arrow_style': 'default', 'legend_title': '图 例', 'legend_columns': 1,
+        'legend_title_pt': 11.0, 'legend_item_pt': 9.0,
+        'legend_show_layer_name': True, 'legend_show_heading': False,
+        'legend_items': ['云南DEM', '主要水系'], 'patch_width_pt': 14.0, 'patch_height_pt': 7.5,
+        'graticule_size_pt': 9.5, 'graticule_font': 'Arial',
+        'graticule_interval': 5.0, 'graticule_visible': True,
+    }
 
 
 def _academic_mock_elements(payload):
     frame = payload.get('frame_rect') or [25.8, 22.8, 368.4, 242.4]
     elements = {
-        'map_frame': _mock_element(frame, 368.4, 242.4),
+        'map_frame': _mock_element(frame, 368.4, 242.4, kind='map_frame'),
         'title': _mock_element([frame[0] + frame[2] / 2.0, frame[1] + frame[3], 200.0, 14.0],
-                               text=payload.get('title'), is_text=True),
+                               text=payload.get('title'), is_text=True, kind='text'),
     }
     if payload.get('source_note'):
         elements['source_note'] = _mock_element([frame[0], frame[1] - 11.0, 150.0, 8.0],
-                                                text=payload['source_note'], is_text=True)
+                                                text=payload['source_note'], is_text=True, kind='text')
     if payload.get('crs_note'):
         elements['crs_note'] = _mock_element([frame[0] + frame[2] - 150.0, frame[1] - 11.0, 150.0, 8.0],
-                                             text=payload['crs_note'], is_text=True)
+                                             text=payload['crs_note'], is_text=True, kind='text')
     placements = payload.get('placements') or {}
     mapping = {'legend': ('legend', 68.0, 72.0), 'scalebar': ('scalebar', 72.0, 16.0),
                'north_arrow': ('north_arrow', 12.0, 22.0), 'locator': ('locator_frame', 60.0, 50.0)}
@@ -1319,9 +1497,11 @@ def _academic_mock_elements(payload):
         placement = placements.get(key)
         rect = placement.get('rect') if isinstance(placement, dict) else None
         if isinstance(rect, (list, tuple)) and len(rect) == 4:
-            elements[name] = _mock_element(rect, width, height)
+            kind = {'legend': 'legend', 'scalebar': 'scalebar',
+                    'north_arrow': 'north_arrow', 'locator_frame': 'map_frame'}[name]
+            elements[name] = _mock_element(rect, width, height, kind=kind)
             if name in ('legend', 'scalebar', 'locator_frame'):
-                elements[name + '_background'] = dict(elements[name])
+                elements[name + '_background'] = _mock_element(rect, width, height, kind='graphic')
     return elements
 
 
@@ -1329,25 +1509,27 @@ def _multipanel_mock_elements(body, panels):
     elements = {}
     for index, panel in enumerate(panels):
         name = (panel.get('name') if isinstance(panel, dict) else None) or 'panel_%d' % (index + 1)
-        elements[name] = _mock_element(panel.get('rect') if isinstance(panel, dict) else None, 100.0, 80.0)
+        elements[name] = _mock_element(panel.get('rect') if isinstance(panel, dict) else None, 100.0, 80.0,
+                                       kind='map_frame')
     for item in body.get('legends') or []:
         if not isinstance(item, dict):
             continue
         name = item.get('name') or 'legend'
-        elements[name] = _mock_element(item.get('rect'), 68.0, 72.0)
-        elements[name + '_bg'] = dict(elements[name])
+        elements[name] = _mock_element(item.get('rect'), 68.0, 72.0, kind='legend')
+        elements[name + '_bg'] = _mock_element(item.get('rect'), 68.0, 72.0, kind='graphic')
     for item in body.get('scalebars') or []:
         if not isinstance(item, dict):
             continue
         name = item.get('name') or 'scalebar'
-        elements[name] = _mock_element(item.get('rect'), 60.0, 16.0)
-        elements[name + '_bg'] = dict(elements[name])
+        elements[name] = _mock_element(item.get('rect'), 60.0, 16.0, kind='scalebar')
+        elements[name + '_bg'] = _mock_element(item.get('rect'), 60.0, 16.0, kind='graphic')
     for item in body.get('north_arrows') or []:
         if isinstance(item, dict):
             name = item.get('name') or 'north_arrow'
-            elements[name] = _mock_element(item.get('rect'), 12.0, 22.0)
+            elements[name] = _mock_element(item.get('rect'), 12.0, 22.0, kind='north_arrow')
     if body.get('title'):
-        elements['title'] = _mock_element([150.0, 270.0, 120.0, 14.0], text=body['title'], is_text=True)
+        elements['title'] = _mock_element([150.0, 270.0, 120.0, 14.0], text=body['title'],
+                                          is_text=True, kind='text')
     return elements
 
 
@@ -1711,7 +1893,8 @@ class MockProBridgeServer:
                 return self._status()
             if path in ('/project/ensure', '/map/create', '/map/add_layer', '/layer/style',
                         '/layout/create', '/layout/assemble_academic', '/layout/assemble_multipanel',
-                        '/layout/tweak_element', '/layout/add_picture', '/layout/export',
+                        '/layout/tweak_element', '/layout/batch_tweak', '/layout/inspect',
+                        '/layout/add_picture', '/layout/export',
                         '/layout/save_template', '/project/save', '/arcpy/run'):
                 raise _MockError(405, 'METHOD_NOT_ALLOWED', 'Use POST for %s' % path)
             raise _MockError(404, 'NOT_FOUND', 'Unknown endpoint %s' % path)
@@ -1722,7 +1905,8 @@ class MockProBridgeServer:
                 raise _MockError(405, 'METHOD_NOT_ALLOWED', 'Use GET for %s' % path)
             if path not in ('/map/create', '/map/add_layer', '/layer/style', '/layout/create',
                             '/layout/assemble_academic', '/layout/assemble_multipanel',
-                            '/layout/tweak_element', '/layout/add_picture', '/layout/export',
+                            '/layout/tweak_element', '/layout/batch_tweak', '/layout/inspect',
+                            '/layout/add_picture', '/layout/export',
                             '/layout/save_template', '/project/save', '/arcpy/run'):
                 raise _MockError(404, 'NOT_FOUND', 'Unknown endpoint %s' % path)
             self._require_project()
@@ -1738,8 +1922,12 @@ class MockProBridgeServer:
                 return self._assemble_academic_layout(body)
             if path == '/layout/assemble_multipanel':
                 return self._assemble_multipanel_layout(body)
+            if path == '/layout/inspect':
+                return self._inspect_layout(body)
             if path == '/layout/tweak_element':
                 return self._tweak_layout_element(body)
+            if path == '/layout/batch_tweak':
+                return self._batch_tweak_layout(body)
             if path == '/layout/add_picture':
                 return self._add_layout_picture(body)
             if path == '/layout/export':
@@ -1995,31 +2183,137 @@ class MockProBridgeServer:
             self.layout_elements[layout_name] = _multipanel_mock_elements(body, panels)
             return response
 
+    def _inspect_layout(self, body):
+        layout_name = body.get('layout_name')
+        if layout_name is not None and (not isinstance(layout_name, str) or not layout_name.strip()):
+            raise _MockError(400, 'INVALID_REQUEST', 'layout_name must be a non-empty string or null')
+        with self._lock:
+            if layout_name is None:
+                active = self.active_view if self.active_view in self.layouts else None
+                if active is None:
+                    raise _MockError(404, 'LAYOUT_NOT_FOUND',
+                                     'No active layout view and no layout_name was provided')
+                layout_name = active
+            layout_name = layout_name.strip()
+            if layout_name not in self.layouts:
+                raise _MockError(404, 'LAYOUT_NOT_FOUND', 'Layout %r does not exist' % layout_name)
+            page = self.layouts[layout_name]
+            elements = []
+            for name, element in sorted(self.layout_elements.get(layout_name, {}).items()):
+                data = {'name': name, 'kind': element.get('kind', 'graphic'),
+                        'visible': element.get('visible', True),
+                        'rect': [element['x'], element['y'], element['width'], element['height']]}
+                kind = data['kind']
+                if kind == 'text':
+                    data.update({'text': element.get('text'),
+                                 'font_name': element.get('font_name'),
+                                 'font_size_pt': element.get('font_size_pt'),
+                                 'bold': element.get('bold', False),
+                                 'italic': element.get('italic', False),
+                                 'color_rgb': element.get('color_rgb')})
+                elif kind == 'scalebar':
+                    data.update({'map_frame': 'map_frame',
+                                 'unit': element.get('scalebar_unit', 'kilometers'),
+                                 'divisions': element.get('divisions', 4),
+                                 'subdivisions': element.get('subdivisions', 2),
+                                 'font_name': element.get('font_name'),
+                                 'font_size_pt': element.get('font_size_pt')})
+                elif kind == 'legend':
+                    data.update({'map_frame': 'map_frame',
+                                 'title': element.get('legend_title', '图 例'),
+                                 'columns': element.get('legend_columns', 1),
+                                 'title_size_pt': element.get('legend_title_pt'),
+                                 'item_size_pt': element.get('legend_item_pt'),
+                                 'items': list(element.get('legend_items', []))})
+                elif kind == 'north_arrow':
+                    data['map_frame'] = 'map_frame'
+                elif kind == 'map_frame':
+                    data.update({'map': 'Demo', 'has_graticule': element.get('graticule_visible', True)})
+                elements.append(data)
+            return {'layout': layout_name,
+                    'page_width_mm': page['width_mm'],
+                    'page_height_mm': page['height_mm'],
+                    'element_count': len(elements),
+                    'elements': elements}
+
+    def _batch_tweak_layout(self, body):
+        layout_name = self._required_text(body, 'layout_name')
+        edits = body.get('edits')
+        if not isinstance(edits, (list, tuple)) or not edits:
+            raise _MockError(400, 'INVALID_REQUEST', 'edits must be a non-empty array')
+        with self._lock:
+            if layout_name not in self.layouts:
+                raise _MockError(404, 'LAYOUT_NOT_FOUND', 'Layout %r does not exist' % layout_name)
+            elements = self.layout_elements.get(layout_name, {})
+            results = []
+            warnings = []
+            touched = set()
+            for index, edit in enumerate(edits):
+                if not isinstance(edit, dict):
+                    raise _MockError(400, 'INVALID_REQUEST', 'edits[%d] must be an object' % index)
+                selectors = [key for key in ('element_name', 'element_names', 'match_kind')
+                             if edit.get(key) is not None]
+                if len(selectors) != 1:
+                    raise _MockError(400, 'INVALID_REQUEST',
+                                     'edits[%d] needs exactly one of element_name, element_names or match_kind' % index)
+                payload = _layout_edit_payload(edit)
+                targets = []
+                if payload.get('element_name') is None and edit.get('element_name') is not None:
+                    payload['element_name'] = edit['element_name']
+                if payload.get('element_name') is not None:
+                    name = payload['element_name']
+                    if name in elements:
+                        targets.append(name)
+                    else:
+                        warnings.append("edit %d: element %r does not exist" % (index, name))
+                elif edit.get('element_names') is not None:
+                    names = edit['element_names']
+                    if not isinstance(names, (list, tuple)) or not names:
+                        raise _MockError(400, 'INVALID_REQUEST',
+                                         'edits[%d].element_names must be a non-empty array' % index)
+                    for name in names:
+                        if not isinstance(name, str) or not name.strip():
+                            raise _MockError(400, 'INVALID_REQUEST',
+                                             'edits[%d].element_names must contain non-empty strings' % index)
+                        if name in elements:
+                            targets.append(name)
+                        else:
+                            warnings.append("edit %d: element %r does not exist" % (index, name))
+                else:
+                    kind = edit.get('match_kind')
+                    if not isinstance(kind, str) or kind.strip().lower() not in (
+                            'text', 'legend', 'scalebar', 'north_arrow', 'map_frame', 'picture', 'graphic'):
+                        raise _MockError(400, 'INVALID_REQUEST',
+                                         'edits[%d].match_kind is not a supported element kind' % index)
+                    kind = kind.strip().lower()
+                    prefix = edit.get('match_prefix')
+                    suffix = edit.get('match_suffix')
+                    for name, element in elements.items():
+                        if element.get('kind', 'graphic') != kind:
+                            continue
+                        if prefix is not None and not name.startswith(prefix):
+                            continue
+                        if suffix is not None and not name.endswith(suffix):
+                            continue
+                        targets.append(name)
+                if not targets:
+                    warnings.append('edit %d matched no layout elements' % index)
+                    continue
+                for name in targets:
+                    self._apply_mock_edit(elements, name, elements[name], payload)
+                    element = elements[name]
+                    results.append({'element': name, 'kind': element.get('kind', 'graphic'),
+                                    'x_mm': element['x'], 'y_mm': element['y'],
+                                    'width_mm': element['width'], 'height_mm': element['height'],
+                                    'visible': element['visible'], 'tweaked': True})
+                    touched.add(name)
+            return {'layout': layout_name, 'tweaked_count': len(touched),
+                    'results': results, 'warnings': warnings}
+
     def _tweak_layout_element(self, body):
         layout_name = self._required_text(body, 'layout_name')
         element_name = self._required_text(body, 'element_name')
-        include_background = self._boolean(body, 'include_background', True)
-        updates = {}
-        for key in ('dx_mm', 'dy_mm', 'x_mm', 'y_mm', 'width_mm', 'height_mm'):
-            value = body.get(key)
-            if value is None:
-                continue
-            if not _is_number(value):
-                raise _MockError(400, 'INVALID_REQUEST', '%s must be a finite number' % key)
-            updates[key] = float(value)
-        if (updates.get('width_mm') is not None and updates['width_mm'] <= 0) \
-                or (updates.get('height_mm') is not None and updates['height_mm'] <= 0):
-            raise _MockError(400, 'INVALID_REQUEST', 'width_mm and height_mm must be positive')
-        text = body.get('text')
-        if text is not None and not isinstance(text, str):
-            raise _MockError(400, 'INVALID_REQUEST', 'text must be a string or null')
-        visible = body.get('visible')
-        if visible is not None and not isinstance(visible, bool):
-            raise _MockError(400, 'INVALID_REQUEST', 'visible must be a boolean or null')
-        if not updates and text is None and visible is None:
-            raise _MockError(400, 'INVALID_REQUEST',
-                             'at least one of dx_mm, dy_mm, x_mm, y_mm, width_mm, height_mm, '
-                             'text, visible is required')
+        payload = _layout_edit_payload(body)
         with self._lock:
             if layout_name not in self.layouts:
                 raise _MockError(404, 'LAYOUT_NOT_FOUND', 'Layout %r does not exist' % layout_name)
@@ -2031,45 +2325,63 @@ class MockProBridgeServer:
                                  'Element %r does not exist in layout %r.%s'
                                  % (element_name, layout_name, suffix))
             element = elements[element_name]
-            if text is not None and not element.get('is_text'):
+            if payload.get('text') is not None and not element.get('is_text'):
                 raise _MockError(400, 'INVALID_REQUEST',
                                  '%r is not a text element; text can only be changed on '
                                  'title/source_note/crs_note elements' % element_name)
-            old_x, old_y = element['x'], element['y']
-            x = old_x + updates.get('dx_mm', 0.0)
-            y = old_y + updates.get('dy_mm', 0.0)
-            if 'x_mm' in updates:
-                x = updates['x_mm']
-            if 'y_mm' in updates:
-                y = updates['y_mm']
-            width = updates.get('width_mm', element['width'])
-            height = updates.get('height_mm', element['height'])
-            delta_x, delta_y = x - old_x, y - old_y
-            element.update({'x': x, 'y': y, 'width': width, 'height': height})
-            if text is not None:
-                element['text'] = text
-            if visible is not None:
-                element['visible'] = visible
-            if include_background:
-                background = elements.get(element_name + '_background')
-                if background is None:
-                    background = elements.get(element_name + '_bg')
-                if background is not None:
-                    background['x'] += delta_x
-                    background['y'] += delta_y
-                    if visible is not None:
-                        background['visible'] = visible
-            return {
-                'layout': layout_name,
-                'element': element_name,
-                'x_mm': element['x'],
-                'y_mm': element['y'],
-                'width_mm': element['width'],
-                'height_mm': element['height'],
-                'visible': element['visible'],
-                'text': element['text'],
-                'tweaked': True,
-            }
+            self._apply_mock_edit(elements, element_name, element, payload)
+            return {'layout': layout_name, 'element': element_name,
+                    'x_mm': element['x'], 'y_mm': element['y'],
+                    'width_mm': element['width'], 'height_mm': element['height'],
+                    'visible': element['visible'], 'text': element.get('text'), 'tweaked': True}
+
+    @staticmethod
+    def _apply_mock_edit(elements, name, element, edit):
+        old_x, old_y = element['x'], element['y']
+        x = old_x + edit.get('dx_mm', 0.0)
+        y = old_y + edit.get('dy_mm', 0.0)
+        if 'x_mm' in edit:
+            x = edit['x_mm']
+        if 'y_mm' in edit:
+            y = edit['y_mm']
+        element['x'] = x
+        element['y'] = y
+        element['width'] = edit.get('width_mm', element['width'])
+        element['height'] = edit.get('height_mm', element['height'])
+        if edit.get('text') is not None:
+            element['text'] = edit['text']
+        for key in ('font_name', 'font_size_pt', 'bold', 'italic'):
+            if key in edit:
+                element[key] = edit[key]
+        if 'color_rgb' in edit:
+            element['color_rgb'] = edit['color_rgb']
+        for key, target in (('scalebar_style', 'scalebar_style'), ('scalebar_unit', 'scalebar_unit'),
+                            ('scalebar_divisions', 'divisions'), ('scalebar_subdivisions', 'subdivisions'),
+                            ('north_arrow_style', 'north_arrow_style'),
+                            ('legend_title', 'legend_title'), ('legend_columns', 'legend_columns'),
+                            ('legend_title_pt', 'legend_title_pt'), ('legend_item_pt', 'legend_item_pt'),
+                            ('legend_show_layer_name', 'legend_show_layer_name'),
+                            ('legend_show_heading', 'legend_show_heading'),
+                            ('patch_width_pt', 'patch_width_pt'), ('patch_height_pt', 'patch_height_pt'),
+                            ('graticule_size_pt', 'graticule_size_pt'),
+                            ('graticule_font', 'graticule_font'),
+                            ('graticule_interval', 'graticule_interval'),
+                            ('graticule_visible', 'graticule_visible')):
+            if key in edit:
+                element[target] = edit[key]
+        if edit.get('legend_exclude_layers') is not None:
+            excluded = set(edit['legend_exclude_layers'])
+            element['legend_items'] = [item for item in element.get('legend_items', [])
+                                       if item not in excluded]
+        if edit.get('visible') is not None:
+            element['visible'] = edit['visible']
+        if edit.get('include_background', True):
+            background = elements.get(name + '_background') or elements.get(name + '_bg')
+            if background is not None and background is not element:
+                background['x'] += element['x'] - old_x
+                background['y'] += element['y'] - old_y
+                if edit.get('visible') is not None:
+                    background['visible'] = edit['visible']
 
     def _add_layout_picture(self, body):
         layout_name = self._required_text(body, 'layout_name')
