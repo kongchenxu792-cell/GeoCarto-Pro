@@ -2,7 +2,7 @@
 
 Use this guide whenever an AI Agent (Claude Code, Cursor, Codex, Antigravity, Trae, Windsurf,
 Cline, Cherry Studio, or any custom MCP/HTTP agent) drives **ArcGIS Pro 3.x** through the
-**GeoCarto-Pro** loopback HTTP Add-In (`GeoCartoBridge v0.5.0`) and MCP server.
+**GeoCarto-Pro** loopback HTTP Add-In (`GeoCartoBridge v0.6.0`) and MCP server.
 
 ---
 

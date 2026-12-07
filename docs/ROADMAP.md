@@ -42,9 +42,17 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## 下一阶段规划（v0.6.0｜顶刊美学工艺专项）
+## v0.6.0 Sprint（T22 / T23 / T25 / T26 顶刊美学与智能默认内核 · **已验收发版 `v0.6.0`**）
 
-1. **连续拉伸渲染与渐变色条（`raster_stretch`）**：支持平滑渐变色条（仅标两端极值 / High–Low），直击 Nature/Science/JGR 地形与 NDVI 连续栅格美学；
-2. **斜线阴影面填充（`CIMHatchFill`）与多形状采样点符号**：支持研究区斜线覆盖、三角形/菱形/五角星/十字/观测站等科研点符号与 Maplex 沿河道弯曲标注；
-3. **复合图面嵌板（`PictureElement`）与地形剖面生成**：支持将高程剖面图 `A–A'` 或外部统计图无缝嵌入 Pro 布局；
-4. **活 UI 实机演示动图（GIF）与可选极简 PyQGIS MVP 评估**。
+- **T22（`code-buddy` · 已合入）**：新增 `raster_stretch`（`CIMStretchColorizer` 连续渐变色带）、`polygon_hatch`（`CIMHatchFill` 斜线填充）、9 种科研点记号库、`line_symbol` 沿河弯曲注记（0.9 pt 白光晕 + 清除残留标注）与第 15 个 HTTP 端点 `POST /layout/add_picture`。
+- **T23（`dsh` · 已合入）**：纯 NumPy 零 matplotlib `A–A'` 地形剖面引擎 `terrain_profile.py`（GDAL 延迟双线性采样 + SVG / 300 DPI PNG 导出 + `hypsometric` 配色 + 水平正立中文地标防碰撞）与第 19 个 MCP 工具 `generate_terrain_profile`。
+- **T25 + T26（`code-buddy` + `dsh` + 中枢 · 已合入）**：将顶刊审美固化进插件默认能力——一键学术山影底图 `basemap="world_hillshade_light"`、图例 `legend_heading` 去 `"值"` 与辅助层自动过滤、`legend_columns` 多列紧凑与 15 mm 经纬网防压、淡蓝海洋满幅中国区位小图、多面板双线图廓避让主标题 / 行距自保 / 自动外圈经纬网 / 原生 `Service Layer Credits` 水印隐藏、第 20 个 MCP 工具 `pro_add_layout_picture`、`top_journal_composite` 复合预设与 `AGENT_SKILL.md` 一句话直出顶刊 SOP。
+- **300 DPI 实机成图验收**：**陕西省地形区位与地貌剖面图**（双剖面 `A–A'` / `B–B'` + SRTM 1" 全幅浮雕 + DataV 边界，`docs/images/showcase_shaanxi_profile.jpg`）实机验收通过并发布 `v0.6.0`。
+
+---
+
+## 下一阶段规划（v0.7.0 候选方向）
+
+1. **活 UI 实机演示动图（GIF / 短视频脚本）**与一键示例工程模板；
+2. **多源专题数据智能适配器**（气象站点插值、NDVI/夜间灯光时间序列）；
+3. **可选极简 PyQGIS 跨平台 MVP 评估**。

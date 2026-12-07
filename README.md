@@ -1,49 +1,54 @@
 # GeoCarto-Pro
 
-[![Release](https://img.shields.io/badge/release-v0.5.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.5.0)
+[![Release](https://img.shields.io/badge/release-v0.6.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.6.0)
 [![CI](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![ArcGIS Pro](https://img.shields.io/badge/ArcGIS%20Pro-3.3%20--%203.7-0079C1.svg)](#arcgis-pro-add-in)
-[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-18-10B981.svg)](#mcp-configuration)
-[![HTTP Endpoints](https://img.shields.io/badge/HTTP%20Bridge-14%20Endpoints-6366F1.svg)](#arcgis-pro-add-in)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-20-10B981.svg)](#mcp-configuration)
+[![HTTP Endpoints](https://img.shields.io/badge/HTTP%20Bridge-15%20Endpoints-6366F1.svg)](#arcgis-pro-add-in)
 [![China Ready](https://img.shields.io/badge/China%20Network-Zero%20VPN%20Ready-red.svg)](#国内无梯子开箱指南china-zero-vpn-ready)
 
 **GeoCarto-Pro** 是一套 **开源免费（MIT License）** 的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**。
-它让任意 AI Agent（Claude Code、Cursor、Codex、Antigravity、Trae、Windsurf、Cherry Studio 等）通过标准 **MCP (JSON-RPC 2.0)** 或 **Localhost HTTP REST** 直接驱动正在运行的 ArcGIS Pro，在活 UI 界面中自动完成**数据准备、海陆水体判定、自适应分级配色、防碰撞学术排版、多图框三联/小倍图装配与 300 DPI 出版级出图**，且全部要素均保留为 Pro 原生可编辑对象。
+它让任意 AI Agent（Claude Code、Cursor、Codex、Antigravity、Trae、Windsurf、Cherry Studio 等）通过标准 **MCP (JSON-RPC 2.0)** 或 **Localhost HTTP REST** 直接驱动正在运行的 ArcGIS Pro，在活 UI 界面中自动完成**数据准备、海陆水体判定、自适应分级配色、防碰撞学术排版、多图框三联/小倍图装配、A–A' 地形剖面生成与嵌板以及 300 DPI 出版级出图**，且全部要素均保留为 Pro 原生可编辑对象。
 
 ---
 
 ## 核心优势亮点（Why GeoCarto-Pro）
 
-| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.5.0** |
+| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.6.0** |
 |---|---|---|
-| **活 UI 原生编辑性** | 后台无头导出死图，微调一个标注就要重跑脚本 | **实时驱动打开的 ArcGIS Pro 活 UI**，图框、经纬网、图例、比例尺、指北针与 CIM 符号全部原生可鼠标精修，支持**多模态看图自检 + 单元素微调**闭环 |
-| **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **18 个标准 MCP 工具** + **14 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)，WPF 控制台「一键复制 MCP 配置」或双击 `setup_mcp.cmd` 10 秒接入，支持跨机 SSH 隧道与 `X-Bridge-Token` 鉴权 |
-| **智能海陆与水体识别** | 沿海城市一侧大面积纯白死区，或全靠手动找底图 | 仅 **128 KB** 离线拓扑索引毫秒级识别沿海/海湾/大湖/内陆场景，自动路由 `World Ocean Base` + `World Hillshade (Multiply)` 并用 `position="bottom"` 置底锁死 Albers / LCC 投影 |
-| **学术出版级算法栈** | 默认等距/生硬断点、小数字尾数脏乱、图例压盖数据 | **T01 偏态自适应分级**（对数封顶 `< 5` / `> 20 000`、Jenks、跨零双极）+ **T05 防碰撞自动排版** + **12 条审图与期刊 QA 质检** |
-| **全模板与空间统计** | 仅支持单一视图与简单分级 | 原生支持 **研究区三联图（含南海十段线）**、**双联引线图**、**多期/多因子小倍图（外缘经纬网防重叠）** 以及 **7 类 CIM 符号**（含 `Gi_Bin` 冷热点、LISA `COType`、GWR 回归、分级水系、双圈驻地） |
-| **轻量云端与零负担部署** | 动辄数 GB 捆绑数据包或复杂第三方依赖 | **零第三方 NuGet 依赖**自研 C# Add-In（0 Warning / 0 Error），支持云端 STAC/COG 按需流式裁剪 + 本地热缓存，兼容 Pro 3.3–3.7 |
+| **活 UI 原生编辑性** | 后台无头导出死图，微调一个标注就要重跑脚本 | **实时驱动打开的 ArcGIS Pro 活 UI**，图框、经纬网、图例、比例尺、指北针与 CIM 符号全部原生可鼠标精修，支持**多模态看图自检 + 单元素微调 + 剖面/统计插图一键嵌板**闭环 |
+| **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **20 个标准 MCP 工具** + **15 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)（「一句话直出顶刊」SOP），WPF 控制台「一键复制 MCP 配置」或双击 `setup_mcp.cmd` 10 秒接入 |
+| **顶刊美学默认内核** | 默认白底孤岛、图例印 `"值"`、多面板经纬网互撞、重复 Esri 水印 | 内置 **一键学术山影底图 (`world_hillshade_light`)**、**图例语义标题去 `"值"` 与辅助层自动剔除**、**多面板双线图廓/行距/外圈经纬网自动避让** 与 **原生 `Service Layer Credits` 水印隐藏** |
+| **学术出版级算法栈** | 默认等距/生硬断点、小数字尾数脏乱、图例压盖数据 | **T01 偏态自适应分级** + **T05 防碰撞自动排版** + **T21 纯 NumPy 时空演变（重心/SDE/KDE）** + **T23 纯 NumPy 零 matplotlib `A–A'` 地形剖面引擎** + **12 条审图与期刊 QA 质检** |
+| **全模板与 9 类 CIM 符号** | 仅支持单一视图与简单分级 | 原生支持 **研究区三联图（含南海十段线）**、**双联引线图**、**多期小倍图**、**顶刊研究区复合图 (`top_journal_composite`)** 以及 **9 类 CIM 渲染器**（含 `raster_stretch` 连续渐变、`polygon_hatch` 斜线填充、9 种科研点记号、沿河弯曲标注与空间统计） |
+| **轻量云端与零负担部署** | 动辄数 GB 捆绑数据包或复杂第三方依赖 | **零第三方 NuGet 依赖**自研 C# Add-In（0 Warning / 0 Error），支持免梯子 DataV 行政区划与云端 STAC/COG 按需裁剪，兼容 Pro 3.3–3.7 |
 
 ---
 
 ## 300 DPI 实机成图画廊（Showcase Gallery）
 
-### 1. 广东省研究区区位、地形高程与土地利用三联图（2023 年）
+### 1. 陕西省地形区位与地貌剖面复合图（v0.6.0 顶刊美学实机验收）
+> 由 GeoCarto-Pro v0.6.0 顶刊智能默认内核在 ArcGIS Pro 3.7 活 UI 实机装配：SRTM 1" 全幅地貌浮雕（零白底孤岛）+ 阿里云 DataV GeoAtlas 免梯子省/市界 + 淡蓝海洋满幅中国区位小图（含南海诸岛插图）+ 紧凑两列图例（零 `"值"` 字与零经纬网压盖）+ 自动隐藏重复 Esri 水印 + 底部双剖面 **`A–A'`（沿 107.8°E：渭北黄土高原→关中平原→秦岭主脊 3323 m→汉中盆地→大巴山）** 与 **`B–B'`（沿 109.3°E：毛乌素沙地→黄土高原→秦岭主脊 2213 m→汉江谷地）** 通过 `POST /layout/add_picture` 无缝嵌入版面（300 DPI）。
+
+![陕西省地形区位与地貌剖面图](docs/images/showcase_shaanxi_profile.jpg)
+
+### 2. 广东省研究区区位、地形高程与土地利用三联图（2023 年）
 > 由 `POST /layout/assemble_multipanel` + `position="bottom"` + T15 南海海陆自动识别 + `CIMGeometricEffectDashes` 十段线虚线一次性实机装配（300 DPI，零告警）。
 
 ![广东省研究区区位、地形高程与土地利用三联图](docs/images/showcase_guangdong_triple.jpg)
 
-### 2. 浙江省杭州市人口热力分布图（2020 年）
+### 3. 浙江省杭州市人口热力分布图（2020 年）
 > 由 T15 水体引擎自动检测东海/杭州湾与千岛湖并铺设海陆立体浮雕底图，T01 自动对数封顶分级（`< 5` 到 `> 20 000`），13 个区县水平白晕圈标注 + 浙江省区位插图（300 DPI，零告警）。
 
 ![浙江省杭州市人口热力分布图](docs/images/showcase_hangzhou_pop.jpg)
 
-### 3. 甘肃省土地利用类型空间分布浮雕图（2021 年 · 零本地数据免梯子）
+### 4. 甘肃省土地利用类型空间分布浮雕图（2021 年 · 零本地数据免梯子）
 > 狭长斜向省域极端几何实机压测：由 T17 `fetch_admin_boundary` 免梯子直连阿里云 DataV GeoAtlas 拉取甘肃省及 14 地州市 Albers 边界 + 开放 ESA WorldCover 2021，`World Hillshade` 置底 + `Multiply` 正片叠底呈现祁连山/河西走廊/黄土高原立体浮雕，T05 自动将图例避让至左下空白区（`BL`）彻底消除庆阳市压盖，14 地州市水平白晕圈中文标注（300 DPI，零告警）。
 
 ![甘肃省土地利用类型空间分布浮雕图](docs/images/showcase_gansu_landcover.jpg)
 
-### 4. 黄河流域 50 年居民点时空演变格局（1975—2025 年 · 20 年节点四联图）
+### 5. 黄河流域 50 年居民点时空演变格局（1975—2025 年 · 20 年节点四联图）
 > 大尺度流域长时序复杂分析实机案例：结合 WWF HydroBASINS（精准剔除 14.19 万 km² 鄂尔多斯内流区，82.1 万 km² 真实水文边界）+ HydroRIVERS 三级干支流水系 + EU JRC GHSL 50 年四期建成密度（1975 / 1995 / 2015 / 2025，面积扩张 **4.42 倍**）+ 纯 NumPy 1σ 标准差椭圆（SDE）与 50 年重心迁移轨迹（19.8 km），通过 T16 多期小倍图引擎 + `World Hillshade` 正片叠底在活 UI 一次性装配（300 DPI，零告警）。
 
 ![黄河流域 50 年居民点时空演变格局](docs/images/showcase_yellow_river_evolution.jpg)
@@ -83,13 +88,13 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 +-------------------------------------------------------------------+
 | 6. Clients: MCP AI Agents / CLI / Scripts / Thesis Notebooks      |
 +-------------------------------------------------------------------+
-| 5. Interfaces: 18-Tool MCP JSON-RPC + 14-Endpoint Localhost HTTP  |
+| 5. Interfaces: 20-Tool MCP JSON-RPC + 15-Endpoint Localhost HTTP  |
 +-------------------------------------------------------------------+
-| 4. Cartography: T01 Breaks, T04 QA, T05 Layout, T15 Water, T21 SE |
+| 4. Cartography: T01 Breaks, T04 QA, T05 Layout, T15/T21/T23       |
 +-------------------------------------------------------------------+
 | 3. Data: T03 Cloud STAC/COG + T17 DataV Admin + 23 Palettes       |
 +-------------------------------------------------------------------+
-| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.5.0) + Python GDAL  |
+| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.6.0) + Python GDAL  |
 +-------------------------------------------------------------------+
 | 1. Output: Live Editable .aprx + 300 DPI PNG/PDF + QA & CSV Logs  |
 +-------------------------------------------------------------------+
@@ -115,7 +120,7 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 ## Install & Quick Start
 
 1. **安装 ArcGIS Pro 插件**：
-   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.5.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.5.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
+   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.6.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.6.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
    - **ArcGIS Pro 3.3 – 3.5（及 3.6 过渡版本）**：克隆仓库后运行自动探测构建脚本（见下方 [ArcGIS Pro Add-In](#arcgis-pro-add-in)）。发布验收矩阵重点覆盖 3.3–3.5 与 3.7；3.6 请以构建脚本探测出的 .NET 运行时为准。
 2. **Python 环境说明（重要：切勿修改 Pro 默认只读环境）**：
    - **使用 ArcGIS Pro 内置 Python（推荐）**：`arcgispro-py3` 已预装 `numpy`、`osgeo.gdal`、`requests`，**无需执行 `pip install`**，直接跑单测即可：

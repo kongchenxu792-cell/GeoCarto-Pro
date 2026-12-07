@@ -253,7 +253,7 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertEqual(project.count('C:\\Program Files'), 1, 'only the standard Pro folder may be written literally')
         self.assertIn('CheckProFramework', project)
         self.assertIn('AssemblyName>GeoCartoBridge</AssemblyName>', project)
-        self.assertIn('<Version>0.5.0</Version>', project)
+        self.assertIn('<Version>0.6.0</Version>', project)
 
     def test_daml_uses_the_official_esri_hierarchy(self):
         """ArcGIS Pro is case sensitive about DAML: <Modules>, <Module>, <Groups>, <Group> and a top
@@ -269,7 +269,7 @@ class AddinSourceContractTests(unittest.TestCase):
                          'http://schemas.esri.com/DADF/Registry/Daml.xsd')
         info = root.find(ns + 'AddInInfo')
         uuid.UUID(info.get('id').strip('{}'))                           # a real GUID
-        self.assertEqual(info.get('version'), '0.5.0')
+        self.assertEqual(info.get('version'), '0.6.0')
         self.assertEqual(info.get('desktopVersion'), '3.3')
         for tag in ('Name', 'Description', 'Author', 'Company', 'Date'):
             self.assertTrue(info.find(ns + tag).text.strip(), tag)
@@ -316,7 +316,7 @@ class AddinSourceContractTests(unittest.TestCase):
     def test_fifteen_endpoints_and_the_original_nine_stay_verbatim(self):
         contract = read('BridgeContract.cs')
         self.assertIn('public const string ApiVersion = "1.0";', contract)
-        self.assertIn('public const string AddInVersion = "0.5.0";', contract)
+        self.assertIn('public const string AddInVersion = "0.6.0";', contract)
         gets = set(re.findall(r'"(/[a-z_/]+)"', contract[contract.index('GetEndpoints ='):contract.index('PostEndpoints =')]))
         posts = set(re.findall(r'"(/[a-z_/]+)"', contract[contract.index('PostEndpoints ='):contract.index('public static class Codes')]))
         self.assertEqual(gets, {'/health', '/status'})
@@ -1030,13 +1030,13 @@ class AddinSourceContractTests(unittest.TestCase):
         self.assertIn('SELFCHECK pagx template of', host)
 
     def test_add_in_version_is_upgraded_everywhere(self):
-        self.assertIn('public const string AddInVersion = "0.5.0";', read('BridgeContract.cs'))
+        self.assertIn('public const string AddInVersion = "0.6.0";', read('BridgeContract.cs'))
         daml = ET.parse(ADDIN / 'Config.daml').getroot()
-        self.assertEqual(daml.find(DAML_NAMESPACE + 'AddInInfo').get('version'), '0.5.0')
+        self.assertEqual(daml.find(DAML_NAMESPACE + 'AddInInfo').get('version'), '0.6.0')
         project = ET.parse(ADDIN / 'GeoCartoBridge.csproj').getroot()
         version = project.find('.//Version')
         self.assertIsNotNone(version)
-        self.assertEqual(version.text, '0.5.0')
+        self.assertEqual(version.text, '0.6.0')
 
     def test_agent_headers_are_decoded_safely(self):
         contract = read('BridgeContract.cs')
@@ -1287,7 +1287,7 @@ class AddinBuildTests(unittest.TestCase):
             assembly = archive.read('Install/GeoCartoBridge.dll')
         self.assertEqual(daml.get('defaultAssembly'), 'GeoCartoBridge.dll')
         self.assertEqual(daml.find(DAML_NAMESPACE + 'AddInInfo').get('desktopVersion'), self.summary['desktop_version'])
-        self.assertEqual(daml.find(DAML_NAMESPACE + 'AddInInfo').get('version'), '0.5.0')
+        self.assertEqual(daml.find(DAML_NAMESPACE + 'AddInInfo').get('version'), '0.6.0')
         # only desktopVersion is rewritten when packaging: the registration hierarchy is preserved
         module = daml.find(DAML_NAMESPACE + 'modules/' + DAML_NAMESPACE + 'insertModule')
         self.assertEqual(module.get('autoLoad'), 'true')
@@ -1311,7 +1311,7 @@ class AddinBuildTests(unittest.TestCase):
             client = pb.ProHttpBridgeClient(port=host.port, timeout=20)
             health = client.health()
             self.assertEqual(health, {'status': 'ok', 'api_version': '1.0', 'pro_version': 'selfcheck-host',
-                                      'addin_version': '0.5.0', 'project_open': False})
+                                      'addin_version': '0.6.0', 'project_open': False})
             status_data = client.status()
             self.assertEqual({key: status_data[key] for key in ('project_open', 'project_path', 'maps',
                                                                 'layouts', 'active_view')},
