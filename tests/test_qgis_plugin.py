@@ -176,7 +176,8 @@ class StaticPluginTests(unittest.TestCase):
         for token in ("setCrs(layers[0].crs())", "removeMapLayer(existing.id())",
                       "def _legend_picture", "include_legend", "double_neatline",
                       "image.save(path, \"PNG\")", "displayBandName = False",
-                      "self._layer_styles[layer.id()]"):
+                      "self._layer_styles[layer.id()]", "_pt_to_mm(",
+                      "_resolve_font_family(", "openLayoutDesigner("):
             self.assertIn(token, operations, token)
         for forbidden in ("四川省界", "川西高山峡谷核心区", "5 300"):
             self.assertNotIn(forbidden, operations, "showcase string must not be hardcoded")

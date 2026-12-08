@@ -56,13 +56,51 @@ from qgis.core import (
     QgsPalettedRasterRenderer,
 )
 from qgis.PyQt.QtCore import QPointF, QRectF, QSizeF, Qt
-from qgis.PyQt.QtGui import QColor, QFont, QImage, QPainter, QPen, QLinearGradient, QPolygonF
+from qgis.PyQt.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen, QLinearGradient, QPolygonF
 
 from . import bridge_protocol as bp
 from .qt_compat import local_host  # kept for API symmetry; server uses it directly
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 ASSET_DIR = PLUGIN_DIR / "assets"
+PT_TO_MM = 25.4 / 72.0
+_FONT_FAMILIES_CACHE: Optional[set] = None
+
+
+def _pt_to_mm(points: float, minimum_mm: float = 0.15) -> float:
+    """Convert typographic points (pt) to QGIS RenderMillimeters (mm)."""
+    return max(float(minimum_mm), float(points) * PT_TO_MM)
+
+
+def _resolve_font_family(preferred: Optional[str]) -> str:
+    """Resolve a requested font name to a family actually installed on this OS (avoids QGIS yellow warnings)."""
+    global _FONT_FAMILIES_CACHE
+    requested = (preferred or "Microsoft YaHei").strip()
+    try:
+        if _FONT_FAMILIES_CACHE is None:
+            families_fn = getattr(QFontDatabase, "families", None)
+            if callable(families_fn):
+                try:
+                    _FONT_FAMILIES_CACHE = set(families_fn())
+                except TypeError:
+                    _FONT_FAMILIES_CACHE = set(QFontDatabase().families())
+            else:
+                _FONT_FAMILIES_CACHE = set(QFontDatabase().families())
+        installed = _FONT_FAMILIES_CACHE
+    except Exception:
+        return requested
+    if requested in installed:
+        return requested
+    fallbacks = {
+        "SimHei": ["Microsoft YaHei", "黑体", "Noto Sans CJK SC", "PingFang SC", "SimSun", "宋体"],
+        "SimSun": ["宋体", "Microsoft YaHei", "Noto Serif CJK SC", "Songti SC", "Arial"],
+        "Microsoft YaHei": ["微软雅黑", "SimSun", "宋体", "Noto Sans CJK SC", "PingFang SC", "Arial"],
+        "Times New Roman": ["Liberation Serif", "DejaVu Serif", "Georgia", "Serif"],
+    }
+    for candidate in fallbacks.get(requested, ["Microsoft YaHei", "Arial"]):
+        if candidate in installed:
+            return candidate
+    return requested
 
 
 def _qcolor(rgb: Optional[Sequence[int]], fallback=(30, 30, 30), alpha: int = 255) -> QColor:
@@ -379,25 +417,25 @@ class QgisOperations:
             symbol = QgsFillSymbol.createSimple({
                 "style": "no",
                 "outline_color": _color_text(payload.get("outline_rgb") or [105, 105, 100]),
-                "outline_width": str(payload.get("outline_width_pt") or 0.4),
+                "outline_width": "%.3f" % _pt_to_mm(payload.get("outline_width_pt") or 0.8),
             })
             layer.setRenderer(QgsSingleSymbolRenderer(symbol))
         elif kind == "polygon_hatch":
-            symbol = QgsFillSymbol.createSimple({"style": "no", "outline_color": "0,0,0"})
+            symbol = QgsFillSymbol.createSimple({"style": "no", "outline_color": "0,0,0", "outline_width": "0"})
             hatch = QgsLinePatternFillSymbolLayer()
             hatch.setLineAngle(float(payload.get("hatch_angle_deg") or 45.0))
-            hatch.setDistance(float(payload.get("hatch_separation_pt") or 5.0))
+            hatch.setDistance(_pt_to_mm(payload.get("hatch_separation_pt") or 6.0, minimum_mm=1.2))
             hatch.setDistanceUnit(QgsUnitTypes.RenderMillimeters)
             line = QgsLineSymbol.createSimple({
                 "color": _color_text(payload.get("hatch_rgb") or [120, 70, 55]),
-                "width": str(payload.get("hatch_width_pt") or 0.5),
+                "width": "%.3f" % _pt_to_mm(payload.get("hatch_width_pt") or 0.5),
             })
             hatch.setSubSymbol(line)
             symbol.appendSymbolLayer(hatch)
             outline = QgsFillSymbol.createSimple({
                 "style": "no",
                 "outline_color": _color_text(payload.get("outline_rgb") or [150, 45, 35]),
-                "outline_width": str(payload.get("outline_width_pt") or 1.0),
+                "outline_width": "%.3f" % _pt_to_mm(payload.get("outline_width_pt") or 1.0),
             })
             for index in range(outline.symbolLayerCount()):
                 symbol.appendSymbolLayer(outline.symbolLayer(index).clone())
@@ -406,7 +444,7 @@ class QgisOperations:
             categories = []
             for value, label, color in payload["unique_values"]:
                 symbol = QgsFillSymbol.createSimple({
-                    "color": _color_text(color), "outline_color": "90,90,90", "outline_width": "0.25"})
+                    "color": _color_text(color), "outline_color": "90,90,90", "outline_width": "0.2"})
                 categories.append(QgsCategorizedSymbolRenderer.Category(str(value), symbol, str(label)))
             layer.setRenderer(QgsCategorizedSymbolRenderer(payload.get("field") or "value", categories))
         elif kind == "polygon_graduated" and payload.get("breaks"):
@@ -429,20 +467,20 @@ class QgisOperations:
             symbol = QgsMarkerSymbol.createSimple({
                 "name": shape,
                 "color": _color_text(payload.get("fill_rgb") or [190, 35, 45]),
-                "size": str(payload.get("size_pt") or 8.0),
+                "size": "%.3f" % _pt_to_mm(payload.get("size_pt") or 8.0, minimum_mm=1.2),
                 "outline_color": _color_text(payload.get("outline_rgb") or [255, 255, 255]),
-                "outline_width": str(payload.get("outline_width_pt") or 0.5),
+                "outline_width": "%.3f" % _pt_to_mm(payload.get("outline_width_pt") or 0.5),
             })
             layer.setRenderer(QgsSingleSymbolRenderer(symbol))
         elif kind == "line_symbol":
             symbol = QgsLineSymbol.createSimple({
                 "color": _color_text(payload.get("outline_rgb") or [38, 92, 140]),
-                "width": str(payload.get("outline_width_pt") or 1.0),
+                "width": "%.3f" % _pt_to_mm(payload.get("outline_width_pt") or 1.0),
             })
             dash = payload.get("dash_pattern")
             if dash:
                 try:
-                    symbol.symbolLayer(0).setCustomDashVector([float(value) for value in dash])
+                    symbol.symbolLayer(0).setCustomDashVector([_pt_to_mm(value, 0.3) for value in dash])
                     symbol.symbolLayer(0).setUseCustomDashPattern(True)
                 except Exception:
                     pass
@@ -469,7 +507,7 @@ class QgisOperations:
         except Exception:
             pass
         fmt = QgsTextFormat()
-        font = QFont(payload.get("label_font") or "SimSun")
+        font = QFont(_resolve_font_family(payload.get("label_font") or "Microsoft YaHei"))
         font.setPointSizeF(float(payload.get("label_size_pt") or 9.5))
         fmt.setFont(font)
         fmt.setSize(float(payload.get("label_size_pt") or 9.5))
@@ -588,7 +626,7 @@ class QgisOperations:
         layout.addLayoutItem(item)
         _set_layout_rect(item, rect)
         item.setText(text)
-        font = QFont("SimSun")
+        font = QFont(_resolve_font_family("SimSun"))
         font.setPointSizeF(float(size_pt))
         font.setBold(bool(bold))
         item.setFont(font)
@@ -739,13 +777,13 @@ class QgisOperations:
         hints = getattr(QPainter, "RenderHint", None)
         painter.setRenderHint(hints.Antialiasing if hints is not None else QPainter.Antialiasing, True)
         painter.setPen(QColor(25, 25, 25))
-        title_font = QFont("SimHei")
+        title_font = QFont(_resolve_font_family("Microsoft YaHei"))
         title_font.setPixelSize(34)
         title_font.setBold(True)
         painter.setFont(title_font)
         painter.drawText(36, 52, title)
 
-        row_font = QFont("SimSun")
+        row_font = QFont(_resolve_font_family("SimSun"))
         row_font.setPixelSize(26)
         small_font = QFont("Arial")
         small_font.setPixelSize(20)
@@ -838,10 +876,10 @@ class QgisOperations:
         legend.setLinkedMap(map_item)
         legend.setTitle(title)
         legend.setColumnCount(max(1, int(columns)))
-        font = QFont("SimSun")
+        font = QFont(_resolve_font_family("SimSun"))
         font.setPointSizeF(float(item_pt))
         legend.setStyleFont(QgsLegendStyle.SymbolLabel, font)
-        title_font = QFont("SimHei")
+        title_font = QFont(_resolve_font_family("Microsoft YaHei"))
         title_font.setPointSizeF(float(item_pt) + 2.0)
         legend.setStyleFont(QgsLegendStyle.Title, title_font)
         try:
@@ -1028,24 +1066,46 @@ class QgisOperations:
                 locator.setBackgroundColor(_qcolor(payload.get("locator_background_rgb") or [222, 236, 247]))
             except Exception:
                 pass
-        manager = self._project().layoutManager()
+        self._focus_canvas_and_open_layout(layout, map_item.extent(), bool(payload.get("open_view", True)))
         return {"layout": layout.name(), "map": payload["map_name"], "map_frame": "map_frame",
                 "assembled": True, "elements_created": [item.id() for item in self._items(layout)],
                 "cleared_elements": 0, "warnings": []}
+
+    def _focus_canvas_and_open_layout(self, layout: QgsPrintLayout, extent: Optional[QgsRectangle],
+                                      open_view: bool) -> None:
+        """Zoom the main QGIS map canvas to the study area and pop the live Print Layout Designer."""
+        if self.iface is None:
+            return
+        try:
+            canvas = self.iface.mapCanvas()
+            if canvas is not None and extent is not None and not extent.isEmpty():
+                canvas.setExtent(extent)
+                canvas.refresh()
+        except Exception:
+            pass
+        if open_view:
+            try:
+                self.iface.openLayoutDesigner(layout)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ multipanel
     def assemble_multipanel(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         layout = self._layout(payload["layout_name"])
         page_h = self._page_height(layout)
         created = []
+        first_extent = None
         for panel in payload.get("panels") or []:
             name = panel.get("name") or "panel"
             group = self._group(panel.get("map_name"))
             layers = self._group_layers(group)
             rect = bp.pro_rect_to_qgis(panel.get("rect") or [10, 10, 100, 80], page_h)
             map_item = self._add_map_item(layout, name, rect, layers, panel.get("data_extent"))
+            if first_extent is None:
+                first_extent = map_item.extent()
             self._add_grid(map_item, 5.0, True)
             created.append(name)
+        self._focus_canvas_and_open_layout(layout, first_extent, bool(payload.get("open_view", True)))
         return {"layout": layout.name(), "assembled": True, "elements_created": created,
                 "cleared_elements": 0, "warnings": []}
 
