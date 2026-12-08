@@ -58,8 +58,16 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
-## 下一阶段规划（v0.8.0 候选方向）
+## v0.8.0 Sprint（T29 / T30 / T31 原生 QGIS 活 UI 插件与双端统一架构 · **已验收发版 `v0.8.0`**）
 
-1. **按图层热改地图内部标注与专题符号**（支持对已有旧 `.aprx` 地图里的单个图层一句换色带/改标注字号）；
-2. **多源专题数据智能适配器**（气象站点插值、NDVI/夜间灯光时间序列、土地利用转移矩阵）；
-3. **可选极简 PyQGIS 跨平台 MVP 评估**。
+- **T29（`code-buddy` + 中枢精修 · 已合入）**：新增纯 Python QGIS 插件 `geocarto_qgis/`（32 KB `.zip`，Win/Mac/Linux 通吃），采用社区最佳实践 `QTcpServer` 主线程事件循环、`supportsQt6=True` + `qt_compat.py` Qt5/Qt6 双兼容、零 `exec()` 安全白名单，完整对齐全部 17 端点 `:18765` 协议（含 Pro↔QGIS Y 轴换算、图层分组模拟多 Map、全动态图层驱动图例卡、双线图廓、外圈度分经纬网、`inspect`/`batch_tweak` 与 Qt 监控小控制台）。
+- **T30（`dsh` · 已合入）**：`setup_mcp.py` 新增 `--host auto|pro|qgis` 跨平台（Windows / macOS / Linux）自动探测 ArcGIS Pro 与 QGIS Python，同步升级 `pro_http_bridge.py`、`mcp_server.py` 与 `AGENT_SKILL.md` 双宿主指引。
+- **T31（`code-buddy` + 中枢验收 · 已合入）**：在真实 **QGIS 3.44.9 活 UI** 上零本地数据跑通 **四川省地形格局与川西高原过渡带 300 DPI 复合图**（`docs/images/showcase_qgis_sichuan.jpg`，含 Copernicus DEM + Multiply 山影 + DataV 边界 + 斜线核心区 + `A–A'` 剖面卡），并将图例卡重构为 100% 动态图层驱动，正式发布双端统一版 **`v0.8.0`**。
+
+---
+
+## 下一阶段规划（v0.9.0 候选方向）
+
+1. **上架 QGIS 官方插件仓库（plugins.qgis.org）**，开启全球开源 GIS 自然流量；
+2. **按图层热改地图内部标注与专题符号**（支持对已有旧 `.aprx` / `.qgz` 地图里的单个图层一句换色带/改标注字号）；
+3. **多源专题数据智能适配器**（气象站点插值、NDVI/夜间灯光时间序列、土地利用转移矩阵）。

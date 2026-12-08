@@ -136,7 +136,7 @@ class StaticPluginTests(unittest.TestCase):
         self.assertEqual(meta["name"], "GeoCarto HTTP Bridge")
         self.assertEqual(meta["supportsQt6"], "True")
         self.assertEqual(meta["qgisMinimumVersion"], "3.28")
-        self.assertEqual(meta["version"], "0.7.0")
+        self.assertEqual(meta["version"], "0.8.0")
         self.assertEqual(meta["author"], "kongchenxu792-cell")
         for name in build_qgis_zip.REQUIRED:
             self.assertTrue((PLUGIN / name).is_file(), name)

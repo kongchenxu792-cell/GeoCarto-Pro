@@ -1,23 +1,25 @@
 # GeoCarto-Pro
 
-[![Release](https://img.shields.io/badge/release-v0.7.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.7.0)
+[![Release](https://img.shields.io/badge/release-v0.8.0-blue.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.8.0)
 [![CI](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kongchenxu792-cell/GeoCarto-Pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![ArcGIS Pro](https://img.shields.io/badge/ArcGIS%20Pro-3.3%20--%203.7-0079C1.svg)](#arcgis-pro-add-in)
+[![QGIS](https://img.shields.io/badge/QGIS-3.28%20--%203.44%2B%20(Win%2FMac%2FLinux)-589632.svg)](#install--quick-start)
 [![MCP Tools](https://img.shields.io/badge/MCP%20Tools-22-10B981.svg)](#mcp-configuration)
 [![HTTP Endpoints](https://img.shields.io/badge/HTTP%20Bridge-17%20Endpoints-6366F1.svg)](#arcgis-pro-add-in)
 [![China Ready](https://img.shields.io/badge/China%20Network-Zero%20VPN%20Ready-red.svg)](#国内无梯子开箱指南china-zero-vpn-ready)
 
-**GeoCarto-Pro** 是一套 **开源免费（MIT License）** 的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**。
-它让任意 AI Agent（Claude Code、Cursor、Codex、Antigravity、Trae、Windsurf、Cherry Studio 等）通过标准 **MCP (JSON-RPC 2.0)** 或 **Localhost HTTP REST** 直接驱动正在运行的 ArcGIS Pro，在活 UI 界面中自动完成**数据准备、海陆水体判定、自适应分级配色、防碰撞学术排版、多图框三联/小倍图装配、A–A' 地形剖面生成与嵌板、已有布局 0.5 秒指哪打哪原地批量精修以及 300 DPI 出版级出图**，且全部要素均保留为 Pro 原生可编辑对象。
+**GeoCarto-Pro** 是一套 **开源免费（MIT License）** 的 **AI Agent × ArcGIS Pro / QGIS 双端学术制图引擎与原生活 UI 桥接插件**。
+它让任意 AI Agent（Claude Code、Cursor、Codex、Antigravity、Trae、Windsurf、Cherry Studio 等）通过同一套标准 **MCP (JSON-RPC 2.0)** 与 **Localhost HTTP REST（17 端点 `:18765`）** 直接驱动正在运行的 **ArcGIS Pro 3.x（Windows）** 或 **QGIS 3.28–3.44+（Windows / macOS / Linux 全平台）**，在活 UI 界面中自动完成**数据准备、海陆水体判定、自适应分级配色、防碰撞学术排版、多图框三联/小倍图装配、A–A' 地形剖面生成与嵌板、已有布局 0.5 秒指哪打哪原地批量精修以及 300 DPI 出版级出图**，且全部要素均保留为原生可编辑对象。
 
 ---
 
 ## 核心优势亮点（Why GeoCarto-Pro）
 
-| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.7.0** |
+| 能力维度 | 传统纯脚本 / 黑盒插件 | **GeoCarto-Pro v0.8.0（ArcGIS Pro + QGIS 双端统一）** |
 |---|---|---|
-| **活 UI 原生编辑 & 指哪打哪热修** | 后台无头导出死图，改一个字号或比例尺就要从头重跑一遍 | **实时驱动打开的 ArcGIS Pro 活 UI**，新增 **布局透视镜 (`pro_inspect_layout`) + 单事务批量热修 (`pro_batch_tweak_layout`)**，一句话 **0.5 秒原地批量改 6 个标题字体/字号、原地等位热替换比例尺与指北针样式、改图例列数与经纬网**，无需重画地图，**还能直接接管修改你已有的旧 `.aprx` 布局** |
+| **ArcGIS Pro + QGIS 双宿主统一** | 绑定单一软件或 Win 独占，Mac / Linux / 免费开源用户无法使用 | **一套 22 MCP 工具 + 17 端点 `:18765` 协议同时驱动 ArcGIS Pro（C# `.esriAddinX`）与 QGIS 3.28–3.44+（32 KB 纯 Python `geocarto_qgis.zip`，`QTcpServer` 主线程 + `supportsQt6=True`）**，开 Pro 控 Pro、开 QGIS 控 QGIS，`setup_mcp.py --host auto\|pro\|qgis` 10 秒跨平台接入 |
+| **活 UI 原生编辑 & 指哪打哪热修** | 后台无头导出死图，改一个字号或比例尺就要从头重跑一遍 | **实时驱动打开的活 UI**，内置 **布局透视镜 (`pro_inspect_layout`) + 单事务批量热修 (`pro_batch_tweak_layout`)**，一句话 **0.5 秒原地批量改 6 个标题字体/字号、原地等位热替换比例尺与指北针样式、改图例列数与经纬网**，无需重画地图，**还能直接接管修改你已有的旧 `.aprx` / `.qgz` 布局** |
 | **跨 Agent 开放接入** | 绑定单一聊天面板或闭源私有管道 | 内置 **22 个标准 MCP 工具** + **17 个 Localhost HTTP 端点** + 通用指南 [`AGENT_SKILL.md`](AGENT_SKILL.md)（「一句话直出顶刊」+「已有布局原地精修」SOP），WPF 控制台「一键复制 MCP 配置」或双击 `setup_mcp.cmd` 10 秒接入 |
 | **顶刊美学默认内核** | 默认白底孤岛、图例印 `"值"`、多面板经纬网互撞、重复 Esri 水印 | 内置 **一键学术山影底图 (`world_hillshade_light`)**、**图例语义标题去 `"值"` 与辅助层自动剔除**、**多面板双线图廓/行距/外圈经纬网自动避让** 与 **原生 `Service Layer Credits` 水印隐藏** |
 | **学术出版级算法栈** | 默认等距/生硬断点、小数字尾数脏乱、图例压盖数据 | **T01 偏态自适应分级** + **T05 防碰撞自动排版** + **T21 纯 NumPy 时空演变（重心/SDE/KDE）** + **T23 纯 NumPy 零 matplotlib `A–A'` 地形剖面引擎** + **12 条审图与期刊 QA 质检** |
@@ -28,27 +30,32 @@
 
 ## 300 DPI 实机成图画廊（Showcase Gallery）
 
-### 1. 陕西省地形区位与地貌剖面复合图（v0.6.0 顶刊美学实机验收）
+### 1. 四川省地形格局与川西高原过渡带（v0.8.0 · QGIS 3.44.9 零本地数据实机成图）
+> **纯 QGIS 开源栈零本地数据实机验收**：由 `geocarto_qgis.zip`（仅 32 KB 纯 Python 插件，Win/Mac/Linux 通用）在打开的 **QGIS 3.44.9 活 UI** 上通过同一套 17 端点协议自动完成——Copernicus DEM GLO-90 全幅地形 + Multiply 山体阴影（零白底孤岛）+ 阿里云 DataV 免梯子四川省/21 地市州界 + 45° 斜线川西高山峡谷核心区 + 金沙江/岷江/嘉陵江 + 淡蓝海洋满幅中国区位小图 + 右下角 **`A–A'` 川西高原—成都平原地形剖面卡片**（300 DPI）。
+
+![四川省地形格局与川西高原过渡带（QGIS 3.44.9 实机成图）](docs/images/showcase_qgis_sichuan.jpg)
+
+### 2. 陕西省地形区位与地貌剖面复合图（v0.6.0 · ArcGIS Pro 3.7 实机成图）
 > 由 GeoCarto-Pro v0.6.0 顶刊智能默认内核在 ArcGIS Pro 3.7 活 UI 实机装配：SRTM 1" 全幅地貌浮雕（零白底孤岛）+ 阿里云 DataV GeoAtlas 免梯子省/市界 + 淡蓝海洋满幅中国区位小图（含南海诸岛插图）+ 紧凑两列图例（零 `"值"` 字与零经纬网压盖）+ 自动隐藏重复 Esri 水印 + 底部双剖面 **`A–A'`（沿 107.8°E：渭北黄土高原→关中平原→秦岭主脊 3323 m→汉中盆地→大巴山）** 与 **`B–B'`（沿 109.3°E：毛乌素沙地→黄土高原→秦岭主脊 2213 m→汉江谷地）** 通过 `POST /layout/add_picture` 无缝嵌入版面（300 DPI）。
 
 ![陕西省地形区位与地貌剖面图](docs/images/showcase_shaanxi_profile.jpg)
 
-### 2. 广东省研究区区位、地形高程与土地利用三联图（2023 年）
+### 3. 广东省研究区区位、地形高程与土地利用三联图（2023 年）
 > 由 `POST /layout/assemble_multipanel` + `position="bottom"` + T15 南海海陆自动识别 + `CIMGeometricEffectDashes` 十段线虚线一次性实机装配（300 DPI，零告警）。
 
 ![广东省研究区区位、地形高程与土地利用三联图](docs/images/showcase_guangdong_triple.jpg)
 
-### 3. 浙江省杭州市人口热力分布图（2020 年）
+### 4. 浙江省杭州市人口热力分布图（2020 年）
 > 由 T15 水体引擎自动检测东海/杭州湾与千岛湖并铺设海陆立体浮雕底图，T01 自动对数封顶分级（`< 5` 到 `> 20 000`），13 个区县水平白晕圈标注 + 浙江省区位插图（300 DPI，零告警）。
 
 ![浙江省杭州市人口热力分布图](docs/images/showcase_hangzhou_pop.jpg)
 
-### 4. 甘肃省土地利用类型空间分布浮雕图（2021 年 · 零本地数据免梯子）
+### 5. 甘肃省土地利用类型空间分布浮雕图（2021 年 · 零本地数据免梯子）
 > 狭长斜向省域极端几何实机压测：由 T17 `fetch_admin_boundary` 免梯子直连阿里云 DataV GeoAtlas 拉取甘肃省及 14 地州市 Albers 边界 + 开放 ESA WorldCover 2021，`World Hillshade` 置底 + `Multiply` 正片叠底呈现祁连山/河西走廊/黄土高原立体浮雕，T05 自动将图例避让至左下空白区（`BL`）彻底消除庆阳市压盖，14 地州市水平白晕圈中文标注（300 DPI，零告警）。
 
 ![甘肃省土地利用类型空间分布浮雕图](docs/images/showcase_gansu_landcover.jpg)
 
-### 5. 黄河流域 50 年居民点时空演变格局（1975—2025 年 · 20 年节点四联图）
+### 6. 黄河流域 50 年居民点时空演变格局（1975—2025 年 · 20 年节点四联图）
 > 大尺度流域长时序复杂分析实机案例：结合 WWF HydroBASINS（精准剔除 14.19 万 km² 鄂尔多斯内流区，82.1 万 km² 真实水文边界）+ HydroRIVERS 三级干支流水系 + EU JRC GHSL 50 年四期建成密度（1975 / 1995 / 2015 / 2025，面积扩张 **4.42 倍**）+ 纯 NumPy 1σ 标准差椭圆（SDE）与 50 年重心迁移轨迹（19.8 km），通过 T16 多期小倍图引擎 + `World Hillshade` 正片叠底在活 UI 一次性装配（300 DPI，零告警）。
 
 ![黄河流域 50 年居民点时空演变格局](docs/images/showcase_yellow_river_evolution.jpg)
@@ -94,9 +101,9 @@ AI 自动装配完成后，全部地图、图层符号、格网、图例卡片�
 +-------------------------------------------------------------------+
 | 3. Data: T03 Cloud STAC/COG + T17 DataV Admin + 23 Palettes       |
 +-------------------------------------------------------------------+
-| 2. Runtime: Original C# ArcGIS Pro Add-In (v0.7.0) + Python GDAL  |
+| 2. Runtime: C# ArcGIS Pro Add-In + Pure-Python QGIS Plugin (v0.8.0) |
 +-------------------------------------------------------------------+
-| 1. Output: Live Editable .aprx + 300 DPI PNG/PDF + QA & CSV Logs  |
+| 1. Output: Live Editable .aprx / .qgz + 300 DPI PNG/PDF/SVG + QA  |
 +-------------------------------------------------------------------+
 ```
 
@@ -119,8 +126,9 @@ GeoCarto-Pro 针对国内科研与高校内网环境原生设计了 **三级混�
 
 ## Install & Quick Start
 
-1. **安装 ArcGIS Pro 插件**：
-   - **ArcGIS Pro 3.7**：直接前往 [Releases v0.7.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.7.0) 下载 `GeoCartoBridge.esriAddinX` 双击安装并重启 Pro。
+1. **安装活 UI 桥接插件（ArcGIS Pro / QGIS 二选一或双装，默认均监听 `127.0.0.1:18765`）**：
+   - **QGIS 3.28 – 3.44+（Windows / macOS / Linux 全平台免费开源，推荐 Mac 用户）**：直接前往 [Releases v0.8.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.8.0) 下载 **`geocarto_qgis.zip`**（仅 32 KB）→ 在 QGIS 顶部「插件 → 管理并安装插件 → 从 ZIP 安装」选择该 ZIP 安装并勾选启用即可；使用 `python scripts/setup_mcp.py --host qgis --clipboard` 一键生成 MCP 配置。
+   - **ArcGIS Pro 3.7（Windows）**：前往 [Releases v0.8.0](https://github.com/kongchenxu792-cell/GeoCarto-Pro/releases/tag/v0.8.0) 下载 **`GeoCartoBridge.esriAddinX`** 双击安装并重启 Pro。
    - **ArcGIS Pro 3.3 – 3.5（及 3.6 过渡版本）**：克隆仓库后运行自动探测构建脚本（见下方 [ArcGIS Pro Add-In](#arcgis-pro-add-in)）。发布验收矩阵重点覆盖 3.3–3.5 与 3.7；3.6 请以构建脚本探测出的 .NET 运行时为准。
 2. **Python 环境说明（重要：切勿修改 Pro 默认只读环境）**：
    - **使用 ArcGIS Pro 内置 Python（推荐）**：`arcgispro-py3` 已预装 `numpy`、`osgeo.gdal`、`requests`，**无需执行 `pip install`**，直接跑单测即可：

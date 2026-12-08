@@ -69,7 +69,7 @@ def audit() -> list:
         "author": "kongchenxu792-cell",
         "email": "kongchenxu792@gmail.com",
         "repository": "https://github.com/kongchenxu792-cell/GeoCarto-Pro",
-        "version": "0.7.0",
+        "version": "0.8.0",
     }
     for key, value in expected.items():
         if meta.get(key) != value:

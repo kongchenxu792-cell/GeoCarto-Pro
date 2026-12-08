@@ -78,7 +78,7 @@ ssh -L 18765:127.0.0.1:18765 <user>@<machine-b-ip>
 
 ---
 
-## 2. The Built-in MCP Tools (22 in v0.7.0)
+## 2. The Built-in MCP Tools (22 in v0.8.0)
 
 | Tool | Purpose |
 |---|---|

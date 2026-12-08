@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 API_VERSION = "1.0"
-ADDIN_VERSION = "0.7.0"
+ADDIN_VERSION = "0.8.0"
 HOST_KIND = "qgis"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18765

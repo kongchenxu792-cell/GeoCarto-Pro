@@ -4,13 +4,14 @@
 
 ---
 
-## 1. 当前版本快照（v0.7.0，面向中国科研制图用户）
+## 1. 当前版本快照（v0.8.0，ArcGIS Pro + QGIS 双端统一版）
 
-- **产品定位**：开源免费（MIT）的 **AI Agent × ArcGIS Pro 3.x 学术制图引擎与原生活 UI 桥接插件**，主要服务中国高校/科研院所研究者。核心竞争力是**免梯子零数据开箱即用 + 一句话直出顶刊默认内核 + 已有布局 0.5 秒指哪打哪原地批量精修（含旧 `.aprx` 接管）+ 时空演变与 A–A' 地形剖面建模 + 实时驱动打开的 ArcGIS Pro 活 UI**。
+- **产品定位**：开源免费（MIT）的 **AI Agent × ArcGIS Pro / QGIS 双端学术制图引擎与原生活 UI 桥接插件**，主要服务中国高校/科研院所研究者及跨平台（Win / Mac / Linux）开源 GIS 用户。核心竞争力是**一套 22 MCP 工具 + 17 端点 `:18765` 协议统一驱动 ArcGIS Pro 与 QGIS + 免梯子零数据开箱即用 + 一句话直出顶刊 + 已有布局 0.5 秒指哪打哪原地批量精修**。
 - **核心交付规模**：
-  - **C# ArcGIS Pro Add-In（`geocarto_addin/`）**：零第三方 NuGet 依赖，**17 个 Localhost HTTP 端点**（v0.7.0 新增 `POST /layout/inspect` 透视镜 + `POST /layout/batch_tweak` 单事务批量编辑 + 深度升级 `POST /layout/tweak_element` 支持字体/字号/粗斜体/颜色、比例尺/指北针原地热替换、图例列数/字号/剔除项、经纬网字号/间隔，独立封装于 `LayoutEditEngine.cs`）+ **9 类原生 CIM 符号渲染器** + 顶刊智能默认内核 + 多面板防重叠防线；编译严格保持 **0 Warning / 0 Error**。
-  - **标准 Python 包与制图算法栈（`src/geocarto_pro/` + `scripts/` 兼容层 + `assets/`）**：**22 个标准 MCP (JSON-RPC 2.0) 工具**（新增第 21 号 `pro_inspect_layout` 与第 22 号 `pro_batch_tweak_layout`）与 3 个 CLI 入口，含 T23 `terrain_profile.py`、T21 `spatial_evolution.py`、T17 免梯子 DataV 行政区划引擎、23 套科研色卡、12 条审图 QA 与 128 KB 离线海陆拓扑。
-  - **测试与 CI**：703 项全离线单元测试 + `repo_hygiene_check.py` 安全合规巡检 + GitHub Actions CI Python 3.10 / 3.11 矩阵全绿（`.github/workflows/ci.yml`）。
+  - **C# ArcGIS Pro Add-In（`geocarto_addin/`）**：零第三方 NuGet 依赖，**17 个 Localhost HTTP 端点** + **9 类原生 CIM 符号渲染器** + `LayoutEditEngine.cs` 原地透视与单事务批量编辑 + 顶刊智能默认内核 + 多面板防重叠防线；编译严格保持 **0 Warning / 0 Error**。
+  - **纯 Python QGIS 插件（`geocarto_qgis/`，v0.8.0 新增）**：仅 **32 KB** `.zip` 包，Win / Mac / Linux 全平台通吃；采用社区最佳实践 **`QTcpServer` 主线程事件循环**（零跨线程崩溃）、`supportsQt6=True` + `qt_compat.py`（Qt5/Qt6 双兼容，覆盖 QGIS 3.28–3.44+ 与未来 4.0）、零 `exec()` 安全白名单、自动 Pro↔QGIS Y 轴换算、图层分组模拟多 Map、全动态图层驱动图例卡与 Qt 实时控制台；已在 **QGIS 3.44.9 实机零本地数据跑通四川省 300 DPI 地形剖面复合图**（`docs/images/showcase_qgis_sichuan.jpg`）。
+  - **标准 Python 包与制图算法栈（`src/geocarto_pro/` + `scripts/` 兼容层 + `assets/`）**：**22 个标准 MCP (JSON-RPC 2.0) 工具**与 3 个 CLI 入口，`setup_mcp.py` 新增 `--host auto|pro|qgis` 跨平台自动探测 Pro / QGIS Python，含 T23 `terrain_profile.py`、T21 `spatial_evolution.py`、T17 免梯子 DataV 行政区划引擎、23 套科研色卡、12 条审图 QA 与 128 KB 离线海陆拓扑。
+  - **测试与 CI**：744 项全离线单元测试（Pro Python）+ 15 项真实 QGIS 3.44.9 PyQGIS 单测 + `repo_hygiene_check.py` 0 issues + GitHub Actions CI Python 3.10 / 3.11 矩阵全绿。
 
 ---
 
