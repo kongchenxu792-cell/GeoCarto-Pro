@@ -17,9 +17,9 @@
 
 ## 2. 核心接口清单（速查）
 
-### 2.1 C# Add-In 13 个 Localhost HTTP 端点（默认 `http://127.0.0.1:18765`）
+### 2.1 双端统一 17 个 Localhost HTTP 端点（默认 `http://127.0.0.1:18765`，ArcGIS Pro / QGIS 共用）
 1. `GET /health`
-2. `GET /status`（含 `requests_total`、`recent_logs`、`agent_connected`、`current_activity`）
+2. `GET /status`（含 `host`、`requests_total`、`recent_logs`、`agent_connected`、`current_activity`）
 3. `POST /project/ensure`
 4. `POST /map/create`
 5. `POST /map/add_layer`（支持 `position: "top" | "bottom"`、`transparency`、`blend_mode`）
@@ -27,15 +27,20 @@
 7. `POST /layout/export`（300 DPI PNG / PDF）
 8. `POST /project/save`
 9. `POST /arcpy/run`（严格白名单：`clip` / `project` / `build_pyramids` / `calculate_statistics`）
-10. `POST /layer/style`（7 类 CIM 渲染器：`raster_classify`、`raster_unique`、`polygon_outline`、`polygon_unique` [Gi_Bin / LISA]、`polygon_graduated` [GWR]、`point_symbol`、`line_symbol` [含 `CIMGeometricEffectDashes` 十段线]）
+10. `POST /layer/style`（**9 类渲染器**：`raster_classify`、`raster_unique`、`raster_stretch`、`polygon_outline`、`polygon_unique` [Gi_Bin / LISA]、`polygon_graduated` [GWR]、`polygon_hatch` [斜线阴影]、`point_symbol`、`line_symbol` [含 `CIMGeometricEffectDashes` 十段线]）
 11. `POST /layout/assemble_academic`（单主图 + 区位插图 + 双线图廓 + 经纬网 + 比例尺/指北针/图例）
-12. `POST /layout/save_template`（导出原生 `.pagx`）
+12. `POST /layout/save_template`（导出原生 `.pagx` / `.qpt`）
 13. `POST /layout/assemble_multipanel`（`study_triple` / `study_pair` 引线 / `study_inset` / `small_multiples` 网格，外缘经纬网防重叠）
+14. `POST /layout/tweak_element`（单元素原地微调位置、字号、文本、可见性与样式）
+15. `POST /layout/add_picture`（向活布局嵌入高清图片卡片，如 `A–A'` 地形剖面图或统计子图）
+16. `POST /layout/inspect`（只读透视当前布局全部元素清单、边界框与字体属性）
+17. `POST /layout/batch_tweak`（单事务批量原地微调多个布局元素）
 
-### 2.2 Python 15 个 MCP 工具（`scripts/mcp_server.py`）
-- 数据与环境：`discover_local_data`、`list_journal_presets`、`list_academic_templates`、`recommend_cartography_plan`
-- 分类与排版：`compute_classification`、`optimize_layout`、`analyze_water_context`、`run_map_qa`、`render_standalone_map`
-- 活 UI 桥接：`pro_bridge_status`、`pro_ensure_project`、`pro_build_map_scene`、`pro_assemble_academic_layout`、`pro_assemble_multipanel_layout`、`pro_export_layout`
+### 2.2 Python 22 个 MCP 工具（`src/geocarto_pro/mcp_server.py`，兼容 `scripts/mcp_server.py`）
+- 数据、边界与环境（5）：`discover_local_data`、`fetch_admin_boundary`、`cloud_cache_stats`、`analyze_water_context`、`list_academic_templates`
+- 分级、配色与空间分析（7）：`classify_values`、`get_thematic_preset`、`get_landcover_table`、`sample_palette`、`get_spatial_stats_symbology`、`analyze_spatiotemporal_evolution`、`generate_terrain_profile`
+- 排版、质检与独立渲染（4）：`optimize_layout`、`plan_multipanel_layout`、`run_map_qa`、`render_academic_map`
+- 双端活 UI 桥接与原地编辑（6）：`pro_bridge_status`、`pro_live_export`、`pro_inspect_layout`、`pro_tweak_layout_element`、`pro_batch_tweak_layout`、`pro_add_layout_picture`
 
 ---
 
