@@ -117,6 +117,7 @@ class QgisOperations:
 
     def __init__(self, iface=None):
         self.iface = iface
+        self._layer_styles: Dict[str, Dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ helpers
     def _project(self) -> QgsProject:
@@ -318,6 +319,7 @@ class QgisOperations:
                 layer.setBlendMode(blend)
             except Exception:
                 pass
+        self._layer_styles[layer.id()] = dict(payload)
         layer.triggerRepaint()
         return {"map": payload["map_name"], "layer": layer.name(), "style_kind": kind,
                 "classes": self._class_count(payload, kind), "styled": True}
@@ -614,10 +616,124 @@ class QgisOperations:
             pass
         return shape
 
-    def _legend_picture(self, layout, rect: Sequence[float], title: str) -> None:
+    @staticmethod
+    def _is_basemap_name(name: str) -> bool:
+        low = (name or "").strip().lower()
+        return any(tok in low for tok in (
+            "world hillshade", "hillshade", "basemap", "light gray", "topographic", "山体阴影",
+        ))
+
+    def _legend_picture(self, layout, rect: Sequence[float], title: str,
+                        layers: Optional[Sequence] = None,
+                        excluded: Optional[Sequence[str]] = None) -> None:
+        """Render a crash-free, 100% layer-driven legend card image for QGIS 3.44+ layouts."""
         import tempfile
+        excluded_low = {str(item).strip().lower() for item in (excluded or [])}
+        entries: List[Dict[str, Any]] = []
+        for layer in (layers or []):
+            if layer is None or not layer.isValid():
+                continue
+            lname = layer.name() or ""
+            if lname.strip().lower() in excluded_low or self._is_basemap_name(lname):
+                continue
+            meta = self._layer_styles.get(layer.id()) or {}
+            kind = str(meta.get("style_kind") or "")
+            if isinstance(layer, QgsRasterLayer):
+                if kind == "raster_stretch" or not kind:
+                    colors = meta.get("colors") or [
+                        [42, 104, 96], [124, 168, 138], [224, 218, 176],
+                        [202, 158, 114], [168, 122, 92], [244, 242, 238],
+                    ]
+                    low_txt = meta.get("label_low")
+                    high_txt = meta.get("label_high")
+                    if low_txt is None or high_txt is None:
+                        mn = meta.get("min_value")
+                        mx = meta.get("max_value")
+                        if mn is None or mx is None:
+                            try:
+                                stats = layer.dataProvider().bandStatistics(1, QgsRasterBandStats.All)
+                                mn = stats.minimumValue if mn is None else mn
+                                mx = stats.maximumValue if mx is None else mx
+                            except Exception:
+                                mn, mx = 0, 1
+                        low_txt = str(low_txt if low_txt is not None else int(round(float(mn))))
+                        high_txt = str(high_txt if high_txt is not None else int(round(float(mx))))
+                    entries.append({
+                        "type": "ramp",
+                        "label": str(meta.get("legend_heading") or lname),
+                        "colors": colors,
+                        "low": str(low_txt),
+                        "high": str(high_txt),
+                    })
+                elif kind == "raster_classify" and meta.get("breaks"):
+                    breaks = meta["breaks"]
+                    colors = meta.get("colors") or [[240, 240, 240], [80, 80, 80]]
+                    labels = meta.get("labels") or [
+                        "%s–%s" % (breaks[i], breaks[i + 1]) for i in range(len(breaks) - 1)
+                    ]
+                    for i, lbl in enumerate(labels[:8]):
+                        entries.append({
+                            "type": "swatch",
+                            "label": str(lbl),
+                            "color": colors[min(i, len(colors) - 1)],
+                            "outline": [90, 90, 90],
+                        })
+                elif kind == "raster_unique" and meta.get("unique_values"):
+                    for _v, lbl, col in list(meta["unique_values"])[:8]:
+                        entries.append({"type": "swatch", "label": str(lbl),
+                                        "color": col, "outline": [90, 90, 90]})
+                continue
+
+            geom = layer.geometryType() if hasattr(layer, "geometryType") else 2
+            if kind == "point_symbol" or (not kind and geom == 0):
+                entries.append({
+                    "type": "marker",
+                    "marker": str(meta.get("marker_style") or "circle"),
+                    "label": lname,
+                    "color": meta.get("fill_rgb") or [190, 35, 45],
+                })
+            elif kind == "line_symbol" or (not kind and geom == 1):
+                entries.append({
+                    "type": "line",
+                    "label": lname,
+                    "color": meta.get("outline_rgb") or [38, 92, 140],
+                    "dashed": bool(meta.get("dash_pattern")),
+                })
+            elif kind == "polygon_hatch":
+                entries.append({
+                    "type": "hatch",
+                    "label": lname,
+                    "color": meta.get("hatch_rgb") or meta.get("outline_rgb") or [145, 75, 55],
+                })
+            elif kind == "polygon_unique" and meta.get("unique_values"):
+                for _v, lbl, col in list(meta["unique_values"])[:8]:
+                    entries.append({"type": "swatch", "label": str(lbl),
+                                    "color": col, "outline": [90, 90, 90]})
+            elif kind == "polygon_graduated" and meta.get("breaks"):
+                breaks = meta["breaks"]
+                colors = meta.get("colors") or [[240, 240, 240], [80, 80, 80]]
+                for i in range(min(8, len(breaks) - 1)):
+                    entries.append({
+                        "type": "swatch",
+                        "label": "%s–%s" % (breaks[i], breaks[i + 1]),
+                        "color": colors[min(i, len(colors) - 1)],
+                        "outline": [110, 110, 110],
+                    })
+            else:
+                entries.append({
+                    "type": "swatch",
+                    "label": lname,
+                    "color": meta.get("fill_rgb"),
+                    "outline": meta.get("outline_rgb") or [80, 80, 80],
+                })
+
+        row_h = 54
+        ramp_h = 88
+        total_h = 92 + sum(ramp_h if e["type"] == "ramp" else row_h for e in entries) + 24
+        width_px = 760
+        height_px = max(240, total_h)
         fmt = getattr(QImage, "Format_ARGB32", None)
-        image = QImage(800, 560, fmt if fmt is not None else 5)
+        image = QImage(width_px, height_px, fmt if fmt is not None else 5)
         image.fill(QColor(255, 255, 255))
         painter = QPainter(image)
         hints = getattr(QPainter, "RenderHint", None)
@@ -627,58 +743,87 @@ class QgisOperations:
         title_font.setPixelSize(34)
         title_font.setBold(True)
         painter.setFont(title_font)
-        painter.drawText(40, 50, title)
-        rows = [
-            ("star", "主要城市", QColor(190, 35, 45)),
-            ("dot", "剖面端点", QColor(25, 25, 25)),
-            ("line", "A–A′剖面线", QColor(25, 25, 25)),
-            ("line", "主要水系", QColor(38, 92, 140)),
-            ("hatch", "川西高山峡谷核心区", QColor(145, 75, 55)),
-            ("line", "四川省界", QColor(120, 35, 30)),
-            ("line", "地市州界", QColor(110, 105, 95)),
-        ]
+        painter.drawText(36, 52, title)
+
         row_font = QFont("SimSun")
-        row_font.setPixelSize(25)
-        painter.setFont(row_font)
-        y = 100
-        for kind, label, color in rows:
-            if kind == "star":
-                painter.setBrush(color); painter.setPen(QPen(QColor(0, 0, 0, 0), 0))
-                star = QPolygonF([QPointF(70, y - 20), QPointF(95, y - 8), QPointF(90, y + 12),
-                                  QPointF(75, y + 5), QPointF(60, y + 18), QPointF(64, y - 4)])
-                painter.drawPolygon(star)
-            elif kind == "dot":
-                painter.setBrush(color); painter.setPen(QPen(QColor(0, 0, 0, 0), 0))
-                painter.drawEllipse(QPointF(76, y - 2), 8, 8)
-            elif kind == "line":
-                painter.setPen(QPen(color, 4))
-                painter.drawLine(45, y - 2, 110, y - 2)
-            else:
-                painter.setPen(QPen(color, 2))
+        row_font.setPixelSize(26)
+        small_font = QFont("Arial")
+        small_font.setPixelSize(20)
+        y = 104
+        for entry in entries:
+            etype = entry["type"]
+            painter.setFont(row_font)
+            if etype == "marker":
+                col = _qcolor(entry["color"])
+                painter.setBrush(col)
+                painter.setPen(QPen(QColor(255, 255, 255), 1))
+                marker = entry["marker"]
+                if marker in ("star", "city_seat"):
+                    poly = QPolygonF([
+                        QPointF(74, y - 20), QPointF(80, y - 6), QPointF(94, y - 6),
+                        QPointF(83, y + 3), QPointF(87, y + 16), QPointF(74, y + 8),
+                        QPointF(61, y + 16), QPointF(65, y + 3), QPointF(54, y - 6),
+                        QPointF(68, y - 6),
+                    ])
+                    painter.drawPolygon(poly)
+                elif marker == "triangle":
+                    painter.drawPolygon(QPolygonF([QPointF(74, y - 16), QPointF(90, y + 12), QPointF(58, y + 12)]))
+                elif marker == "diamond":
+                    painter.drawPolygon(QPolygonF([QPointF(74, y - 16), QPointF(90, y), QPointF(74, y + 16), QPointF(58, y)]))
+                elif marker == "square":
+                    painter.drawRect(60, y - 14, 28, 28)
+                else:
+                    painter.drawEllipse(QPointF(74, y - 2), 10, 10)
+                painter.setPen(QColor(25, 25, 25))
+                painter.drawText(130, y + 8, entry["label"])
+                y += row_h
+            elif etype == "line":
+                pen = QPen(_qcolor(entry["color"]), 4)
+                if entry.get("dashed"):
+                    dash_style = getattr(getattr(Qt, "PenStyle", Qt), "DashLine", None)
+                    if dash_style is not None:
+                        pen.setStyle(dash_style)
+                painter.setPen(pen)
+                painter.drawLine(42, y - 2, 108, y - 2)
+                painter.setPen(QColor(25, 25, 25))
+                painter.drawText(130, y + 8, entry["label"])
+                y += row_h
+            elif etype == "hatch":
+                col = _qcolor(entry["color"])
+                painter.setPen(QPen(col, 2))
                 painter.setBrush(QColor(255, 255, 255, 0))
-                painter.drawRect(45, y - 18, 65, 28)
-                painter.drawLine(45, y - 18, 110, y + 10)
-                painter.drawLine(45, y + 10, 110, y - 18)
-            painter.setPen(QColor(25, 25, 25))
-            painter.drawText(130, y + 6, label)
-            y += 52
-        # elevation ramp
-        gradient = QLinearGradient(45, y - 22, 110, y + 10)
-        palette = [QColor(42, 104, 96), QColor(124, 168, 138), QColor(224, 218, 176),
-                   QColor(202, 158, 114), QColor(168, 122, 92), QColor(244, 242, 238)]
-        for i, c in enumerate(palette):
-            gradient.setColorAt(i / (len(palette) - 1), c)
-        painter.setPen(QPen(QColor(90, 90, 90), 1))
-        painter.setBrush(gradient)
-        painter.drawRect(45, y - 22, 65, 32)
-        painter.setPen(QColor(25, 25, 25))
-        painter.drawText(130, y - 12, "高程 (m)")
-        painter.setFont(QFont("Arial", 16))
-        painter.drawText(130, y + 14, "5 300")
-        painter.drawText(45, y + 30, "200")
+                painter.drawRect(42, y - 16, 66, 28)
+                for offset in (-12, 6, 24, 42):
+                    painter.drawLine(max(42, 42 + offset), y + 12, min(108, 42 + offset + 28), y - 16)
+                painter.setPen(QColor(25, 25, 25))
+                painter.drawText(130, y + 8, entry["label"])
+                y += row_h
+            elif etype == "swatch":
+                fill_col = _qcolor(entry["color"]) if entry.get("color") else QColor(255, 255, 255, 0)
+                out_col = _qcolor(entry["outline"]) if entry.get("outline") else QColor(80, 80, 80)
+                painter.setBrush(fill_col)
+                painter.setPen(QPen(out_col, 2))
+                painter.drawRect(42, y - 16, 66, 28)
+                painter.setPen(QColor(25, 25, 25))
+                painter.drawText(130, y + 8, entry["label"])
+                y += row_h
+            elif etype == "ramp":
+                gradient = QLinearGradient(42, y - 14, 108, y - 14)
+                cols = entry["colors"]
+                denom = max(1, len(cols) - 1)
+                for idx, rgb in enumerate(cols):
+                    gradient.setColorAt(idx / denom, _qcolor(rgb))
+                painter.setPen(QPen(QColor(90, 90, 90), 1))
+                painter.setBrush(gradient)
+                painter.drawRect(42, y - 16, 66, 30)
+                painter.setPen(QColor(25, 25, 25))
+                painter.drawText(130, y + 2, entry["label"])
+                painter.setFont(small_font)
+                painter.drawText(42, y + 36, "%s – %s" % (entry["low"], entry["high"]))
+                y += ramp_h
+
         painter.end()
         handle, path = tempfile.mkstemp(prefix="geocarto_legend_", suffix=".png")
-        import os
         os.close(handle)
         image.save(path, "PNG")
         self._add_picture(layout, "legend", path, rect, card=False)
@@ -855,7 +1000,11 @@ class QgisOperations:
                              [legend_rect[0] - 2.0, legend_rect[1] - 2.0,
                               legend_rect[2] + 4.0, legend_rect[3] + 4.0], 0.6, (120, 120, 120))
         if payload.get("include_legend", True):
-            self._legend_picture(layout, legend_rect, payload.get("legend_title") or "图 例")
+            self._legend_picture(
+                layout, legend_rect, payload.get("legend_title") or "图 例",
+                layers=layers,
+                excluded=payload.get("legend_exclude_layers"),
+            )
             legend = None
         if payload.get("include_scalebar", True):
             scale_rect = place("scalebar", [frame[0], frame[1] - 12.0, 60.0, 10.0])

@@ -175,8 +175,11 @@ class StaticPluginTests(unittest.TestCase):
         operations = self.read("qgis_operations.py")
         for token in ("setCrs(layers[0].crs())", "removeMapLayer(existing.id())",
                       "def _legend_picture", "include_legend", "double_neatline",
-                      "image.save(path, \"PNG\")", "displayBandName = False"):
+                      "image.save(path, \"PNG\")", "displayBandName = False",
+                      "self._layer_styles[layer.id()]"):
             self.assertIn(token, operations, token)
+        for forbidden in ("四川省界", "川西高山峡谷核心区", "5 300"):
+            self.assertNotIn(forbidden, operations, "showcase string must not be hardcoded")
 
     def test_zip_build_and_static_audit(self):
         problems = build_qgis_zip.audit()
