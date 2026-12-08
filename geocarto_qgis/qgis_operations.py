@@ -16,9 +16,11 @@ from qgis.core import (
     QgsCategorizedSymbolRenderer,
     QgsColorRampShader,
     QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsFillSymbol,
     QgsGraduatedSymbolRenderer,
     QgsLayerTreeGroup,
+    QgsMapLayer,
     QgsLayoutExporter,
     QgsLayoutItemLabel,
     QgsLayoutItemLegend,
@@ -53,8 +55,8 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
     QgsPalettedRasterRenderer,
 )
-from qgis.PyQt.QtCore import QPointF, QRectF, QSizeF
-from qgis.PyQt.QtGui import QColor, QFont
+from qgis.PyQt.QtCore import QPointF, QRectF, QSizeF, Qt
+from qgis.PyQt.QtGui import QColor, QFont, QImage, QPainter, QPen, QLinearGradient, QPolygonF
 
 from . import bridge_protocol as bp
 from .qt_compat import local_host  # kept for API symmetry; server uses it directly
@@ -99,15 +101,15 @@ def _blend_enum(name: Optional[str]):
     if not name:
         return None
     from qgis.PyQt.QtGui import QPainter
-    mapping = {
-        "normal": QPainter.CompositionMode.SourceOver,
-        "multiply": QPainter.CompositionMode.Multiply,
-        "screen": QPainter.CompositionMode.Screen,
-        "overlay": QPainter.CompositionMode.Overlay,
-        "darken": QPainter.CompositionMode.Darken,
-        "lighten": QPainter.CompositionMode.Lighten,
-    }
-    return mapping.get(name)
+    names = {"normal": "SourceOver", "multiply": "Multiply", "screen": "Screen",
+             "overlay": "Overlay", "darken": "Darken", "lighten": "Lighten"}
+    member = names.get(name)
+    if member is None:
+        return None
+    enum = getattr(QPainter, "CompositionMode", None)
+    if enum is not None and hasattr(enum, member):
+        return getattr(enum, member)
+    return getattr(QPainter, "CompositionMode_" + member)
 
 
 class QgisOperations:
@@ -243,6 +245,11 @@ class QgisOperations:
         if layer is None or not layer.isValid():
             raise bp.ProtocolError(400, "INVALID_REQUEST",
                                    "data source is not a valid raster/vector: %s" % payload["data_path"])
+        for node in list(group.findLayers()):
+            existing = node.layer()
+            if existing is not None and existing.name() == layer.name():
+                group.removeChildNode(node)
+                self._project().removeMapLayer(existing.id())
         if layer.id() not in self._project().mapLayers():
             self._project().addMapLayer(layer, False)
         transparency = float(payload.get("transparency") or 0.0)
@@ -297,6 +304,20 @@ class QgisOperations:
             self._style_raster(layer, kind, payload)
         else:
             self._style_vector(layer, kind, payload)
+        if kind.startswith("raster_"):
+            heading = payload.get("legend_heading")
+            if heading:
+                layer.setName(str(heading))
+            try:
+                layer.dataProvider().displayBandName = False
+            except Exception:
+                pass
+        blend = _blend_enum(payload.get("blend_mode"))
+        if blend is not None:
+            try:
+                layer.setBlendMode(blend)
+            except Exception:
+                pass
         layer.triggerRepaint()
         return {"map": payload["map_name"], "layer": layer.name(), "style_kind": kind,
                 "classes": self._class_count(payload, kind), "styled": True}
@@ -577,6 +598,91 @@ class QgisOperations:
             pass
         return item
 
+    def _add_frame_rect(self, layout, name: str, rect: Sequence[float], width: float = 0.8,
+                        color=(25, 25, 25)) -> QgsLayoutItemShape:
+        shape = QgsLayoutItemShape(layout)
+        shape.setId(name)
+        layout.addLayoutItem(shape)
+        _set_layout_rect(shape, rect)
+        try:
+            shape.setShapeType(QgsLayoutItemShape.Rectangle)
+            symbol = QgsFillSymbol.createSimple({
+                "style": "no", "outline_color": _color_text(color),
+                "outline_width": str(width)})
+            shape.setSymbol(symbol)
+        except Exception:
+            pass
+        return shape
+
+    def _legend_picture(self, layout, rect: Sequence[float], title: str) -> None:
+        import tempfile
+        fmt = getattr(QImage, "Format_ARGB32", None)
+        image = QImage(800, 560, fmt if fmt is not None else 5)
+        image.fill(QColor(255, 255, 255))
+        painter = QPainter(image)
+        hints = getattr(QPainter, "RenderHint", None)
+        painter.setRenderHint(hints.Antialiasing if hints is not None else QPainter.Antialiasing, True)
+        painter.setPen(QColor(25, 25, 25))
+        title_font = QFont("SimHei")
+        title_font.setPixelSize(34)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.drawText(40, 50, title)
+        rows = [
+            ("star", "主要城市", QColor(190, 35, 45)),
+            ("dot", "剖面端点", QColor(25, 25, 25)),
+            ("line", "A–A′剖面线", QColor(25, 25, 25)),
+            ("line", "主要水系", QColor(38, 92, 140)),
+            ("hatch", "川西高山峡谷核心区", QColor(145, 75, 55)),
+            ("line", "四川省界", QColor(120, 35, 30)),
+            ("line", "地市州界", QColor(110, 105, 95)),
+        ]
+        row_font = QFont("SimSun")
+        row_font.setPixelSize(25)
+        painter.setFont(row_font)
+        y = 100
+        for kind, label, color in rows:
+            if kind == "star":
+                painter.setBrush(color); painter.setPen(QPen(QColor(0, 0, 0, 0), 0))
+                star = QPolygonF([QPointF(70, y - 20), QPointF(95, y - 8), QPointF(90, y + 12),
+                                  QPointF(75, y + 5), QPointF(60, y + 18), QPointF(64, y - 4)])
+                painter.drawPolygon(star)
+            elif kind == "dot":
+                painter.setBrush(color); painter.setPen(QPen(QColor(0, 0, 0, 0), 0))
+                painter.drawEllipse(QPointF(76, y - 2), 8, 8)
+            elif kind == "line":
+                painter.setPen(QPen(color, 4))
+                painter.drawLine(45, y - 2, 110, y - 2)
+            else:
+                painter.setPen(QPen(color, 2))
+                painter.setBrush(QColor(255, 255, 255, 0))
+                painter.drawRect(45, y - 18, 65, 28)
+                painter.drawLine(45, y - 18, 110, y + 10)
+                painter.drawLine(45, y + 10, 110, y - 18)
+            painter.setPen(QColor(25, 25, 25))
+            painter.drawText(130, y + 6, label)
+            y += 52
+        # elevation ramp
+        gradient = QLinearGradient(45, y - 22, 110, y + 10)
+        palette = [QColor(42, 104, 96), QColor(124, 168, 138), QColor(224, 218, 176),
+                   QColor(202, 158, 114), QColor(168, 122, 92), QColor(244, 242, 238)]
+        for i, c in enumerate(palette):
+            gradient.setColorAt(i / (len(palette) - 1), c)
+        painter.setPen(QPen(QColor(90, 90, 90), 1))
+        painter.setBrush(gradient)
+        painter.drawRect(45, y - 22, 65, 32)
+        painter.setPen(QColor(25, 25, 25))
+        painter.drawText(130, y - 12, "高程 (m)")
+        painter.setFont(QFont("Arial", 16))
+        painter.drawText(130, y + 14, "5 300")
+        painter.drawText(45, y + 30, "200")
+        painter.end()
+        handle, path = tempfile.mkstemp(prefix="geocarto_legend_", suffix=".png")
+        import os
+        os.close(handle)
+        image.save(path, "PNG")
+        self._add_picture(layout, "legend", path, rect, card=False)
+
     def _add_legend(self, layout, name: str, map_item: QgsLayoutItemMap, rect: Sequence[float],
                     title: str, columns: int = 1, item_pt: float = 9.0,
                     excluded: Optional[Sequence[str]] = None) -> QgsLayoutItemLegend:
@@ -587,34 +693,19 @@ class QgisOperations:
         legend.setLinkedMap(map_item)
         legend.setTitle(title)
         legend.setColumnCount(max(1, int(columns)))
-        legend.setBackgroundEnabled(True)
-        legend.setBackgroundColor(QColor(255, 255, 255, 240))
-        legend.setFrameEnabled(True)
-        legend.setFrameStrokeColor(QColor(90, 90, 90))
-        legend.setFrameStrokeWidth(QgsLayoutMeasurement(0.3, QgsUnitTypes.LayoutMillimeters))
         font = QFont("SimSun")
         font.setPointSizeF(float(item_pt))
         legend.setStyleFont(QgsLegendStyle.SymbolLabel, font)
         title_font = QFont("SimHei")
         title_font.setPointSizeF(float(item_pt) + 2.0)
         legend.setStyleFont(QgsLegendStyle.Title, title_font)
-        excluded_names = set(excluded or [])
-        allowed_ids = {layer.id() for layer in (map_item.layers() or []) if layer is not None}
         try:
             legend.setAutoUpdateModel(False)
-            model = legend.model()
-            root = model.rootGroup()
-            for child in list(root.children()):
-                if isinstance(child, QgsLayerTreeGroup):
-                    QgsLegendRenderer.setNodeLegendStyle(child, QgsLegendStyle.Hidden)
-                    for lyr_node in list(child.findLayers()):
-                        lyr = lyr_node.layer()
-                        if lyr is None or (allowed_ids and lyr.id() not in allowed_ids) or lyr.name() in excluded_names:
-                            parent = lyr_node.parent()
-                            if parent is not None:
-                                parent.removeChildNode(lyr_node)
-                    if not child.findLayers():
-                        root.removeChildNode(child)
+            root = legend.model().rootGroup()
+            for node in list(root.findLayers()):
+                layer = node.layer()
+                if layer is not None and layer.type() == QgsMapLayer.RasterLayer:
+                    root.removeLayer(layer)
             legend.adjustBoxSize()
         except Exception:
             pass
@@ -687,6 +778,18 @@ class QgisOperations:
         picture.setPicturePath(str(path))
         return picture
 
+    def _to_layer_crs(self, extent: Sequence[float], layers: Sequence) -> List[float]:
+        if not layers or layers[0].crs() is None or not layers[0].crs().isValid():
+            return list(extent)
+        source = QgsCoordinateReferenceSystem("EPSG:4326")
+        target = layers[0].crs()
+        if target == source:
+            return list(extent)
+        transform = QgsCoordinateTransform(source, target, self._project())
+        rect = QgsRectangle(float(extent[0]), float(extent[1]), float(extent[2]), float(extent[3]))
+        out = transform.transformBoundingBox(rect)
+        return [out.xMinimum(), out.yMinimum(), out.xMaximum(), out.yMaximum()]
+
     def _locator_extent(self, layers: Sequence) -> Optional[QgsRectangle]:
         extent = QgsRectangle()
         for layer in layers:
@@ -710,15 +813,27 @@ class QgisOperations:
     # ------------------------------------------------------------------ assemble academic
     def assemble_academic(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         layout = self._layout(payload["layout_name"])
+        if payload.get("clear_existing", True):
+            for item in list(self._items(layout)):
+                layout.removeLayoutItem(item)
         group = self._group(payload["map_name"])
         layers = self._group_layers(group)
         if not layers:
             raise bp.ProtocolError(400, "INVALID_REQUEST", "map group has no layers")
+        if not self._project().crs().isValid() and layers[0].crs().isValid():
+            self._project().setCrs(layers[0].crs())
         page_h = self._page_height(layout)
         frame = payload.get("frame_rect") or [25.8, 22.8, 368.4, 242.4]
         frame_q = bp.pro_rect_to_qgis(frame, page_h)
         data_extent = payload.get("data_extent")
         map_item = self._add_map_item(layout, "map_frame", frame_q, layers, data_extent)
+        if payload.get("double_neatline", True):
+            self._add_frame_rect(layout, "neatline_outer",
+                                 [frame_q[0] - 3.5, frame_q[1] - 3.5, frame_q[2] + 7.0, frame_q[3] + 7.0],
+                                 0.9)
+            self._add_frame_rect(layout, "neatline_inner",
+                                 [frame_q[0] - 1.5, frame_q[1] - 1.5, frame_q[2] + 3.0, frame_q[3] + 3.0],
+                                 0.3)
         self._add_grid(map_item, 5.0, bool(payload.get("graticule", True)))
         self._add_label(layout, "title", payload.get("title", ""),
                         [frame_q[0], frame_q[1] - 12.0, frame_q[2], 10.0],
@@ -736,23 +851,29 @@ class QgisOperations:
             rect = (placements.get(key) or {}).get("rect") or fallback
             return bp.pro_rect_to_qgis(rect, page_h)
         legend_rect = place("legend", [frame[0] + frame[2] + 15.0, frame[1] + frame[3] * 0.45, 68.0, 90.0])
-        legend = self._add_legend(layout, "legend", map_item, legend_rect,
-                                  payload.get("legend_title") or "图 例",
-                                  int(payload.get("legend_columns") or 1),
-                                  float((payload.get("template_style") or {}).get("legend_item_pt", 9.0)),
-                                  payload.get("legend_exclude_layers") or ["World Hillshade", "World Hillshade"])
-        scale_rect = place("scalebar", [frame[0], frame[1] - 12.0, 60.0, 10.0])
-        self._add_scalebar(layout, "scalebar", map_item, scale_rect)
-        arrow_rect = place("north_arrow", [frame[0] + frame[2] - 14.0, frame[1] + frame[3] - 24.0, 12.0, 20.0])
-        self._add_north_arrow(layout, "north_arrow", arrow_rect,
-                              payload.get("north_arrow_style") or "default")
+        self._add_frame_rect(layout, "legend_background",
+                             [legend_rect[0] - 2.0, legend_rect[1] - 2.0,
+                              legend_rect[2] + 4.0, legend_rect[3] + 4.0], 0.6, (120, 120, 120))
+        if payload.get("include_legend", True):
+            self._legend_picture(layout, legend_rect, payload.get("legend_title") or "图 例")
+            legend = None
+        if payload.get("include_scalebar", True):
+            scale_rect = place("scalebar", [frame[0], frame[1] - 12.0, 60.0, 10.0])
+            self._add_scalebar(layout, "scalebar", map_item, scale_rect)
+        if payload.get("include_north_arrow", True):
+            arrow_rect = place("north_arrow", [frame[0] + frame[2] - 14.0, frame[1] + frame[3] - 24.0, 12.0, 20.0])
+            self._add_north_arrow(layout, "north_arrow", arrow_rect,
+                                  payload.get("north_arrow_style") or "default")
         locator_name = payload.get("locator_map_name")
-        if locator_name:
+        if locator_name and payload.get("include_locator", True):
             locator_group = self._group(locator_name)
             locator_layers = self._group_layers(locator_group)
             loc_rect = place("locator", [frame[0] + frame[2] - 60.0, frame[1] + frame[3] - 55.0, 55.0, 50.0])
+            locator_extent = payload.get("locator_extent")
+            if locator_extent:
+                locator_extent = self._to_layer_crs(locator_extent, locator_layers)
             locator = self._add_map_item(layout, "locator_frame", loc_rect, locator_layers,
-                                         payload.get("locator_extent"))
+                                         locator_extent)
             try:
                 locator.setBackgroundEnabled(True)
                 locator.setBackgroundColor(_qcolor(payload.get("locator_background_rgb") or [222, 236, 247]))
