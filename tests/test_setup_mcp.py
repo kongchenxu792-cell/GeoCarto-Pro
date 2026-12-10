@@ -199,16 +199,25 @@ class BuildConfigTests(unittest.TestCase):
                          Path(sys.executable).resolve())
         self.assertEqual(entry["args"], ["-m", "geocarto_pro.mcp_server"])
 
-    def test_config_shape_and_environment_are_unchanged(self):
+    def test_config_shape_and_utf8_environment_defaults(self):
         config = sm.build_mcp_config(
             repo_root=ROOT, python_exe="python.exe", port=19000,
             token="token-123", data_root="/data", host="auto")
         entry = config["mcpServers"]["geocarto-pro"]
         self.assertEqual(entry["env"], {
             "GEOCARTO_BRIDGE_PORT": "19000",
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
             "GEOCARTO_BRIDGE_TOKEN": "token-123",
             "GEOCARTO_DATA_ROOT": "/data",
         })
+
+    def test_utf8_environment_defaults_without_optional_fields(self):
+        config = sm.build_mcp_config(repo_root=ROOT, python_exe="python.exe")
+        env = config["mcpServers"]["geocarto-pro"]["env"]
+        self.assertEqual(env["PYTHONUTF8"], "1")
+        self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
+        self.assertEqual(env["GEOCARTO_BRIDGE_PORT"], "18765")
 
 
 class MainCliTests(unittest.TestCase):

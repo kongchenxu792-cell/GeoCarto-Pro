@@ -374,7 +374,14 @@ def build_mcp_config(repo_root=None, python_exe=None, port=18765, token=None,
         # Installed wheel: use the interpreter that owns geocarto_pro.  Pro/QGIS
         # Python may not have the package, and must not be modified with pip.
         py_path = str(Path(sys.executable).resolve())
-    env = {'GEOCARTO_BRIDGE_PORT': str(int(port))}
+    # Simplified-Chinese Windows defaults to cp936/gbk; force UTF-8 for both the
+    # interpreter's filesystem/text layer and its stdio pipes so Chinese tool
+    # arguments and Chinese JSON-RPC descriptions survive the round trip.
+    env = {
+        'GEOCARTO_BRIDGE_PORT': str(int(port)),
+        'PYTHONUTF8': '1',
+        'PYTHONIOENCODING': 'utf-8',
+    }
     if token:
         env['GEOCARTO_BRIDGE_TOKEN'] = str(token)
     if data_root:

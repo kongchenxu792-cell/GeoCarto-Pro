@@ -23,6 +23,49 @@ from pathlib import Path
 
 from . import __version__
 
+
+def _ensure_stdio_utf8():
+    """Force the real system standard streams to UTF-8 with tolerant decoding.
+
+    Simplified-Chinese Windows starts Python with the ``cp936``/``gbk`` code page,
+    which both mangles UTF-8 encoded Chinese arguments and makes ``ensure_ascii=False``
+    JSON responses raise :class:`UnicodeEncodeError`.  Reconfiguring the three real
+    streams once at process start fixes both directions.
+
+    The helper is deliberately inert for in-memory streams (``io.StringIO`` has
+    neither ``reconfigure`` nor ``buffer``), so ``serve_stdio(io.StringIO(...),
+    io.StringIO(...))`` unit tests keep their exact behaviour.  Every failure is
+    swallowed because this is a best-effort hardening step, never a reason to
+    refuse serving a client.
+    """
+    changed = []
+    for name in ('stdin', 'stdout', 'stderr'):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding='utf-8', errors='replace')
+                changed.append(name)
+                continue
+            except Exception:
+                pass
+        buffer = getattr(stream, 'buffer', None)
+        if buffer is None or not (hasattr(buffer, 'read') or hasattr(buffer, 'write')):
+            continue
+        try:
+            wrapper = io.TextIOWrapper(
+                buffer, encoding='utf-8', errors='replace', newline='',
+                line_buffering=bool(getattr(stream, 'line_buffering', False)),
+            )
+            setattr(sys, name, wrapper)
+            changed.append(name)
+        except Exception:
+            pass
+    return changed
+
+
 __all__ = [
     'MCP_PROTOCOL_VERSION', 'SERVER_NAME', 'SERVER_VERSION',
     'AUTHOR_HANDLE', 'AUTHOR_EMAIL', 'REPO_URL', 'STAR_REMINDER_THRESHOLD',
@@ -1262,6 +1305,10 @@ class GeoCartoMCPServer:
     # --- stdio transport ---------------------------------------------------------------------
     def serve_stdio(self, in_stream=None, out_stream=None):
         """Serve newline-delimited JSON-RPC messages until ``in_stream`` is exhausted."""
+        # Only touch the real system streams; explicit StringIO/BytesIO test doubles
+        # are left exactly as the caller supplied them.
+        if in_stream is None or out_stream is None:
+            _ensure_stdio_utf8()
         in_stream = sys.stdin if in_stream is None else in_stream
         out_stream = sys.stdout if out_stream is None else out_stream
         for line in in_stream:
@@ -1273,7 +1320,15 @@ class GeoCartoMCPServer:
             if response is None:
                 continue
             text = json.dumps(response, ensure_ascii=False) + '\n'
-            out_stream.write(text)
+            try:
+                out_stream.write(text)
+            except UnicodeEncodeError:
+                # Last resort for a third-party stream that ignored the hardening:
+                # emit the exact UTF-8 bytes instead of raising mid-protocol.
+                buffer = getattr(out_stream, 'buffer', None)
+                if buffer is None:
+                    raise
+                buffer.write(text.encode('utf-8'))
             flush = getattr(out_stream, 'flush', None)
             if callable(flush):
                 flush()
@@ -1289,6 +1344,7 @@ class _RPCError(Exception):
 
 def main(argv=None):
     """CLI stdio entry point for MCP clients (Claude Code, Cursor, Codex, Trae, Antigravity, etc.)."""
+    _ensure_stdio_utf8()
     parser = argparse.ArgumentParser(
         description='GeoCarto-Pro MCP JSON-RPC 2.0 server over stdio.'
     )
