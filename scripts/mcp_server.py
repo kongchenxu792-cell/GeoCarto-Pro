@@ -20,6 +20,11 @@ if str(_SRC) not in sys.path:
 from geocarto_pro import mcp_server as _impl  # noqa: E402
 
 if __name__ == "__main__":
+    # Reuse the implementation's hardening so this historical entry point cannot
+    # start under a cp936/gbk Windows code page and corrupt Chinese JSON-RPC.
+    _ensure = getattr(_impl, "_ensure_stdio_utf8", None)
+    if callable(_ensure):
+        _ensure()
     _main = getattr(_impl, "main", None)
     if _main is not None:
         raise SystemExit(_main())
