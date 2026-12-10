@@ -94,24 +94,38 @@ class SubprocessEncodingTests(unittest.TestCase):
     def test_gbk_codepage_child_roundtrips_chinese_json_rpc(self):
         env = os.environ.copy()
         env.update({'PYTHONIOENCODING': 'gbk', 'PYTHONUTF8': '0'})
-        messages = [
-            {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
-             'params': {'protocolVersion': '2024-11-05',
-                        'clientInfo': {'name': '中文回归测试', 'version': '1.0'}}},
-            {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}},
-            {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
-             'params': {'name': 'get_thematic_preset', 'arguments': {'topic': '人口'}}},
-            {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
-             'params': {'name': 'fetch_admin_boundary',
-                        'arguments': {'query': '茂名市', 'output_format': 'geojson'}}},
-        ]
-        payload = ''.join(json.dumps(message, ensure_ascii=False) + '\n'
-                          for message in messages).encode('utf-8')
-        result = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts' / 'mcp_server.py'), '--no-bridge'],
-            input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, cwd=str(ROOT), timeout=180,
-        )
+        with tempfile.TemporaryDirectory() as folder:
+            sample_geojson = Path(folder) / 'maoming.geojson'
+            sample_geojson.write_text(json.dumps({
+                'type': 'FeatureCollection',
+                'features': [{
+                    'type': 'Feature',
+                    'properties': {'adcode': 440900, 'name': '茂名市'},
+                    'geometry': {
+                        'type': 'Polygon',
+                        'coordinates': [[[110.5, 21.4], [111.5, 21.4], [111.5, 22.3], [110.5, 22.3], [110.5, 21.4]]],
+                    },
+                }],
+            }, ensure_ascii=False), encoding='utf-8')
+            messages = [
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                 'params': {'protocolVersion': '2024-11-05',
+                            'clientInfo': {'name': '中文回归测试', 'version': '1.0'}}},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                 'params': {'name': 'get_thematic_preset', 'arguments': {'topic': '人口'}}},
+                {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+                 'params': {'name': 'fetch_admin_boundary',
+                            'arguments': {'query': '茂名市', 'local_path': str(sample_geojson),
+                                          'output_format': 'geojson'}}},
+            ]
+            payload = ''.join(json.dumps(message, ensure_ascii=False) + '\n'
+                              for message in messages).encode('utf-8')
+            result = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts' / 'mcp_server.py'), '--no-bridge'],
+                input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=env, cwd=str(ROOT), timeout=60,
+            )
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace')[-2000:])
         stderr_text = result.stderr.decode('utf-8', 'replace')
         for forbidden in ('UnicodeEncodeError', 'UnicodeDecodeError', "codec can't encode",
@@ -130,7 +144,7 @@ class SubprocessEncodingTests(unittest.TestCase):
         self.assertIn('人口密度', preset_text)
         self.assertIn('人/km²', preset_text)
         # The Chinese query must reach the tool as a clean string (no surrogateescape
-        # byte 0x82 from a cp936-decoded UTF-8 stream).
+        # byte 0x82 from a cp936-decoded UTF-8 stream) and resolve offline to 440900.
         boundary_text = json.dumps(by_id[4], ensure_ascii=False)
         self.assertIn('茂名', boundary_text)
         self.assertNotIn('\\udc82', boundary_text)
