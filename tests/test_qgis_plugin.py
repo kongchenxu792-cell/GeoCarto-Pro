@@ -182,6 +182,57 @@ class StaticPluginTests(unittest.TestCase):
         for forbidden in ("四川省界", "川西高山峡谷核心区", "5 300"):
             self.assertNotIn(forbidden, operations, "showcase string must not be hardcoded")
 
+    def test_no_graphics_scene_iteration_apis(self):
+        """QGIS 4.4 / PyQt6 crashes with 0xc0000005 when these scene iterators are materialised."""
+        operations = self.read("qgis_operations.py")
+        self.assertNotIn("layout.items(", operations)
+        self.assertNotIn("in item.grids(", operations)
+        self.assertIn("itemById(", operations)
+        self.assertIn("_layout_item_ids", operations)
+        self.assertIn("grids.grid(index)", operations)
+
+    def test_qt_enum_compatibility_helpers(self):
+        compat = self.read("qt_compat.py")
+        for token in ("def enum_member", "def image_format_argb32",
+                      "def painter_antialiasing"):
+            self.assertIn(token, compat)
+        operations = self.read("qgis_operations.py")
+        self.assertNotIn('getattr(QImage, "Format_ARGB32"', operations)
+        self.assertNotIn("QImage.Format_ARGB32", operations)
+        self.assertNotIn("QPainter.Antialiasing", operations)
+        self.assertIn("image_format_argb32()", operations)
+        self.assertIn("painter_antialiasing()", operations)
+        self.assertIn("(Qgis, QgsUnitTypes)", operations)
+        self.assertIn("(Qgis, QgsLayoutItemMapGrid)", operations)
+        self.assertIn("(Qgis, QgsLegendStyle)", operations)
+
+    def test_unique_renderer_uses_public_constructors(self):
+        operations = self.read("qgis_operations.py")
+        self.assertIn("QgsRendererCategory(", operations)
+        self.assertIn("QgsPalettedRasterRenderer.Class(", operations)
+        self.assertIn("QgsRendererRange(", operations)
+        for wrong in ("QgsCategorizedSymbolRenderer.Category(",
+                      "QgsPalettedRasterRenderer.ColorClass(",
+                      "QgsGraduatedSymbolRenderer.Range("):
+            self.assertNotIn(wrong, operations)
+
+    def test_north_arrow_assets_are_transparent_pngs(self):
+        operations = self.read("qgis_operations.py")
+        self.assertNotIn("north_arrow.svg", operations)
+        self.assertNotIn("compass_rose.svg", operations)
+        self.assertIn("north_arrow.png", operations)
+        self.assertIn("compass_rose.png", operations)
+        for name in ("north_arrow.png", "compass_rose.png"):
+            path = PLUGIN / "assets" / name
+            self.assertTrue(path.is_file(), name)
+            data = path.read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n", name)
+            width = int.from_bytes(data[16:20], "big")
+            height = int.from_bytes(data[20:24], "big")
+            self.assertGreaterEqual(min(width, height), 512, name)
+            self.assertGreater(len(data), 10_000, name)
+            self.assertIn(data[25], (4, 6), "%s must keep an alpha channel" % name)
+
     def test_zip_build_and_static_audit(self):
         problems = build_qgis_zip.audit()
         self.assertEqual(problems, [])
@@ -195,6 +246,8 @@ class StaticPluginTests(unittest.TestCase):
             self.assertTrue(all(name.startswith("geocarto_qgis/") for name in names))
             self.assertIn("geocarto_qgis/metadata.txt", names)
             self.assertIn("geocarto_qgis/bridge_protocol.py", names)
+            self.assertIn("geocarto_qgis/assets/north_arrow.png", names)
+            self.assertIn("geocarto_qgis/assets/compass_rose.png", names)
 
 
 @unittest.skipUnless(HAVE_QGIS, "QGIS Python bindings are not available")
@@ -212,6 +265,38 @@ class PyQgisSmokeTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.project.clear()
         cls.app.exitQgis()
+
+    def setUp(self):
+        self.project.clear()
+        self.ops._layout_item_ids.clear()
+
+    def _polygon_geojson(self, directory, name="regions.geojson"):
+        payload = {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"kind": "forest"},
+                 "geometry": {"type": "Polygon", "coordinates": [[
+                     [100.0, 20.0], [102.0, 20.0], [102.0, 22.0], [100.0, 22.0], [100.0, 20.0]]]}},
+                {"type": "Feature", "properties": {"kind": "water"},
+                 "geometry": {"type": "Polygon", "coordinates": [[
+                     [103.0, 20.0], [105.0, 20.0], [105.0, 22.0], [103.0, 22.0], [103.0, 20.0]]]}},
+            ],
+        }
+        path = Path(directory) / name
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def _add_polygon_layer(self, map_name="UniqueMap", layer_name="regions"):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        path = self._polygon_geojson(tmp.name)
+        self.ops.create_map({"name": map_name, "basemap": "none"})
+        self.ops.add_layer({"map_name": map_name, "data_path": str(path),
+                            "layer_name": layer_name, "position": "top"})
+        for node in self.ops._group(map_name).findLayers():
+            if node.layer() is not None and node.layer().name() == layer_name:
+                return node.layer()
+        self.fail("polygon layer was not added")
 
     def test_health_create_style_layout_export(self):
         health = self.ops.health({})
@@ -254,6 +339,179 @@ class PyQgisSmokeTests(unittest.TestCase):
                                            "output_path": str(output), "dpi": 120})
         self.assertTrue(exported["exported"])
         self.assertGreater(output.stat().st_size, 0)
+
+    def test_enum_member_supports_owner_and_member_aliases(self):
+        from geocarto_qgis.qt_compat import enum_member
+
+        class NewOwner:
+            class MapGridStyle:
+                FrameAndAnnotationsOnly = 1
+
+        class LegacyOwner:
+            class DisplayMode:
+                FrameAnnotationsOnly = 2
+
+        self.assertEqual(
+            enum_member((NewOwner, LegacyOwner), ("MapGridStyle", "DisplayMode"),
+                        ("FrameAnnotationsOnly", "FrameAndAnnotationsOnly")), 1)
+        self.assertEqual(
+            enum_member(LegacyOwner, "DisplayMode", "FrameAnnotationsOnly"), 2)
+
+        class UnitOwner:
+            class RenderUnit:
+                Millimeters = 3
+                RenderMillimeters = 4
+
+        self.assertEqual(enum_member((UnitOwner,), "RenderUnit",
+                                     ("RenderMillimeters", "Millimeters")), 4)
+        with self.assertRaises(AttributeError):
+            enum_member(LegacyOwner, "Missing", "X")
+        self.assertIsNone(enum_member(LegacyOwner, "Missing", "X", default=None))
+
+    def test_polygon_unique_renderer(self):
+        from qgis.core import QgsCategorizedSymbolRenderer
+        self._add_polygon_layer("PolygonUniqueMap", "regions")
+        styled = self.ops.style_layer({
+            "map_name": "PolygonUniqueMap", "layer_name": "regions",
+            "style_kind": "polygon_unique", "field": "kind",
+            "unique_values": [["forest", "森林", [0, 97, 71]],
+                              ["water", "水域", [50, 120, 200]]],
+        })
+        self.assertTrue(styled["styled"])
+        layer = next(node.layer() for node in self.ops._group("PolygonUniqueMap").findLayers()
+                     if node.layer() is not None and node.layer().name() == "regions")
+        renderer = layer.renderer()
+        self.assertIsInstance(renderer, QgsCategorizedSymbolRenderer)
+        categories = renderer.categories()
+        self.assertEqual([category.value() for category in categories], ["forest", "water"])
+        self.assertEqual([category.label() for category in categories], ["森林", "水域"])
+        self.assertTrue(all(category.symbol() is not None for category in categories))
+
+    def test_raster_unique_renderer(self):
+        from qgis.core import QgsPalettedRasterRenderer
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        asc = Path(tmp.name) / "classes.asc"
+        asc.write_text("ncols 3\nnrows 2\nxllcorner 100\nyllcorner 20\ncellsize 1\n"
+                       "NODATA_value -9999\n1 2 3\n1 2 3\n", encoding="ascii")
+        self.ops.create_map({"name": "RasterUniqueMap", "basemap": "none"})
+        self.ops.add_layer({"map_name": "RasterUniqueMap", "data_path": str(asc),
+                            "layer_name": "classes", "position": "top"})
+        styled = self.ops.style_layer({
+            "map_name": "RasterUniqueMap", "layer_name": "classes",
+            "style_kind": "raster_unique",
+            "unique_values": [[1, "森林", [0, 97, 71]],
+                              [2, "草地", [124, 168, 138]]],
+        })
+        self.assertTrue(styled["styled"])
+        layer = next(node.layer() for node in self.ops._group("RasterUniqueMap").findLayers()
+                     if node.layer() is not None and node.layer().name() == "classes")
+        renderer = layer.renderer()
+        self.assertIsInstance(renderer, QgsPalettedRasterRenderer)
+        classes = renderer.classes()
+        self.assertEqual(len(classes), 2)
+        self.assertEqual(classes[0].value, 1.0)
+        self.assertEqual(classes[0].label, "森林")
+        self.assertEqual(classes[0].color.name(), "#006147")
+        self.assertEqual(classes[1].label, "草地")
+
+    def test_north_arrow_uses_png_and_registry_inspect(self):
+        from qgis.core import QgsLayoutItemPicture
+        self._add_polygon_layer("ArrowMap", "regions")
+        self.ops.create_layout({"name": "ArrowLayout", "width_mm": 400, "height_mm": 300})
+        assembled = self.ops.assemble_academic({
+            "layout_name": "ArrowLayout", "map_name": "ArrowMap", "title": "Arrow",
+            "frame_rect": [20, 30, 240, 200],
+            "placements": {"north_arrow": {"rect": [280, 220, 16, 22]}},
+        })
+        self.assertTrue(assembled["assembled"])
+        layout = self.project.layoutManager().layoutByName("ArrowLayout")
+        picture = layout.itemById("north_arrow")
+        self.assertIsInstance(picture, QgsLayoutItemPicture)
+        self.assertTrue(picture.picturePath().endswith("north_arrow.png"))
+        self.assertTrue(Path(picture.picturePath()).is_file())
+        self.ops.tweak_element({"layout_name": "ArrowLayout", "element_name": "north_arrow",
+                                "edit": {"north_arrow_style": "compass_rose"}})
+        self.assertTrue(picture.picturePath().endswith("compass_rose.png"))
+        inspected = self.ops.inspect({"layout_name": "ArrowLayout"})
+        names = [element["name"] for element in inspected["elements"]]
+        self.assertEqual(names.count("map_frame"), 1)
+        self.assertIn("north_arrow", names)
+
+    def test_graticule_tweak_uses_safe_grid_indexing(self):
+        self._add_polygon_layer("GridMap", "regions")
+        self.ops.create_layout({"name": "GridLayout", "width_mm": 400, "height_mm": 300})
+        self.ops.assemble_academic({"layout_name": "GridLayout", "map_name": "GridMap",
+                                    "title": "Grid", "frame_rect": [20, 30, 240, 200]})
+        layout = self.project.layoutManager().layoutByName("GridLayout")
+        map_item = layout.itemById("map_frame")
+        self.assertGreater(map_item.grids().size(), 0)
+        self.ops.tweak_element({"layout_name": "GridLayout", "element_name": "map_frame",
+                                "edit": {"graticule_interval": 2.5,
+                                         "graticule_visible": False}})
+        grid = map_item.grids().grid(0)
+        self.assertIsNotNone(grid)
+        self.assertFalse(grid.enabled())
+
+    def test_projected_project_crs_is_not_overwritten(self):
+        from qgis.core import QgsCoordinateReferenceSystem
+        self.project.setCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
+        self._add_polygon_layer("CrsMap", "regions")
+        self.assertEqual(self.project.crs().authid(), "EPSG:3857")
+
+    def test_metric_extent_with_geographic_crs_warns(self):
+        from qgis.core import QgsCoordinateReferenceSystem
+        self.project.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        self._add_polygon_layer("WarnMap", "regions")
+        self.ops.create_layout({"name": "WarnLayout", "width_mm": 400, "height_mm": 300})
+        assembled = self.ops.assemble_academic({
+            "layout_name": "WarnLayout", "map_name": "WarnMap", "title": "Warn",
+            "frame_rect": [20, 30, 240, 200],
+            "data_extent": [500000.0, 2500000.0, 900000.0, 3000000.0],
+        })
+        self.assertTrue(assembled["warnings"])
+        self.assertIn("projected", assembled["warnings"][0])
+
+    def test_clear_existing_unregisters_removed_items(self):
+        self._add_polygon_layer("ClearMap", "regions")
+        self.ops.create_layout({"name": "ClearLayout", "width_mm": 400, "height_mm": 300})
+        first = self.ops.assemble_academic({"layout_name": "ClearLayout", "map_name": "ClearMap",
+                                            "title": "First", "frame_rect": [20, 30, 240, 200]})
+        self.assertEqual(first["cleared_elements"], 0)
+        second = self.ops.assemble_academic({"layout_name": "ClearLayout", "map_name": "ClearMap",
+                                             "title": "Second", "frame_rect": [20, 30, 240, 200]})
+        self.assertGreater(second["cleared_elements"], 0)
+        self.assertEqual(second["elements_created"].count("map_frame"), 1)
+        layout = self.project.layoutManager().layoutByName("ClearLayout")
+        self.assertIsNotNone(layout.itemById("title"))
+
+    def test_external_layout_standard_ids_are_probed_without_scene_iteration(self):
+        from qgis.core import QgsLayoutItemLabel, QgsPrintLayout
+        layout = QgsPrintLayout(self.project)
+        layout.initializeDefaults()
+        layout.setName("ExternalLayout")
+        label = QgsLayoutItemLabel(layout)
+        label.setId("title")
+        label.setText("External")
+        layout.addLayoutItem(label)
+        self.project.layoutManager().addLayout(layout)
+        self.ops._layout_item_ids.clear()
+        inspected = self.ops.inspect({"layout_name": "ExternalLayout"})
+        self.assertIn("title", [element["name"] for element in inspected["elements"]])
+
+    def test_multipanel_metric_extent_with_geographic_crs_warns(self):
+        from qgis.core import QgsCoordinateReferenceSystem
+        self.project.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        self._add_polygon_layer("PanelMap", "regions")
+        self.ops.create_layout({"name": "PanelLayout", "width_mm": 400, "height_mm": 300})
+        assembled = self.ops.assemble_multipanel({
+            "layout_name": "PanelLayout",
+            "panels": [{"name": "panel_a", "map_name": "PanelMap",
+                        "rect": [20, 30, 160, 120],
+                        "data_extent": [500000.0, 2500000.0, 900000.0, 3000000.0]}],
+        })
+        self.assertTrue(assembled["warnings"])
+        self.assertIn("projected", assembled["warnings"][0])
 
 
 if __name__ == "__main__":

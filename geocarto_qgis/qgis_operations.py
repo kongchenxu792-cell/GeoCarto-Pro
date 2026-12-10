@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from qgis.core import (
+    Qgis,
     QgsApplication,
     QgsCategorizedSymbolRenderer,
     QgsColorRampShader,
@@ -45,6 +46,8 @@ from qgis.core import (
     QgsRasterLayer,
     QgsRasterShader,
     QgsRectangle,
+    QgsRendererCategory,
+    QgsRendererRange,
     QgsSingleBandPseudoColorRenderer,
     QgsSingleSymbolRenderer,
     QgsSymbol,
@@ -59,12 +62,38 @@ from qgis.PyQt.QtCore import QPointF, QRectF, QSizeF, Qt
 from qgis.PyQt.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen, QLinearGradient, QPolygonF
 
 from . import bridge_protocol as bp
-from .qt_compat import local_host  # kept for API symmetry; server uses it directly
+from .qt_compat import enum_member, image_format_argb32, painter_antialiasing
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 ASSET_DIR = PLUGIN_DIR / "assets"
 PT_TO_MM = 25.4 / 72.0
 _FONT_FAMILIES_CACHE: Optional[set] = None
+
+# Layout element ids that a GeoCarto layout (or a legacy layout created by an earlier plugin
+# version) may contain.  They are probed with layout.itemById() so external layouts can be
+# inspected without ever materialising the crash-prone QGraphicsScene items() iterator.
+STANDARD_LAYOUT_ELEMENT_IDS = (
+    "title", "subtitle", "map_frame", "legend", "legend_background", "scalebar",
+    "north_arrow", "locator_frame", "locator_title", "source_note", "crs_note",
+    "neatline_outer", "neatline_inner", "picture", "panel",
+)
+
+
+def _layout_unit():
+    return enum_member((Qgis, QgsUnitTypes), "LayoutUnit",
+                       ("LayoutMillimeters", "Millimeters"))
+
+
+def _render_unit():
+    return enum_member((Qgis, QgsUnitTypes), "RenderUnit",
+                       ("RenderMillimeters", "Millimeters"))
+
+
+def _distance_unit(unit: Optional[str]):
+    kilometers = str(unit or "kilometers").lower() == "kilometers"
+    return enum_member((Qgis, QgsUnitTypes), "DistanceUnit",
+                       ("DistanceKilometers", "Kilometers") if kilometers
+                       else ("DistanceMeters", "Meters"))
 
 
 def _pt_to_mm(points: float, minimum_mm: float = 0.15) -> float:
@@ -114,15 +143,15 @@ def _color_text(rgb: Sequence[int]) -> str:
 
 
 def _mm(value: float) -> QgsLayoutMeasurement:
-    return QgsLayoutMeasurement(float(value), QgsUnitTypes.LayoutMillimeters)
+    return QgsLayoutMeasurement(float(value), _layout_unit())
 
 
 def _point(x: float, y: float) -> QgsLayoutPoint:
-    return QgsLayoutPoint(float(x), float(y), QgsUnitTypes.LayoutMillimeters)
+    return QgsLayoutPoint(float(x), float(y), _layout_unit())
 
 
 def _size(width: float, height: float) -> QgsLayoutSize:
-    return QgsLayoutSize(float(width), float(height), QgsUnitTypes.LayoutMillimeters)
+    return QgsLayoutSize(float(width), float(height), _layout_unit())
 
 
 def _layout_rect(item) -> List[float]:
@@ -138,16 +167,12 @@ def _set_layout_rect(item, rect: Sequence[float]) -> None:
 def _blend_enum(name: Optional[str]):
     if not name:
         return None
-    from qgis.PyQt.QtGui import QPainter
     names = {"normal": "SourceOver", "multiply": "Multiply", "screen": "Screen",
              "overlay": "Overlay", "darken": "Darken", "lighten": "Lighten"}
     member = names.get(name)
     if member is None:
         return None
-    enum = getattr(QPainter, "CompositionMode", None)
-    if enum is not None and hasattr(enum, member):
-        return getattr(enum, member)
-    return getattr(QPainter, "CompositionMode_" + member)
+    return enum_member(QPainter, "CompositionMode", member, default=None)
 
 
 class QgisOperations:
@@ -156,6 +181,10 @@ class QgisOperations:
     def __init__(self, iface=None):
         self.iface = iface
         self._layer_styles: Dict[str, Dict[str, Any]] = {}
+        # layout name -> ordered element ids.  Qt6/SIP 6 crashes (0xc0000005) when a
+        # QGraphicsScene-backed QgsPrintLayout.items() iterator is materialised, so every
+        # enumeration below goes through this registry plus layout.itemById().
+        self._layout_item_ids: Dict[str, List[str]] = {}
 
     # ------------------------------------------------------------------ helpers
     def _project(self) -> QgsProject:
@@ -289,8 +318,19 @@ class QgisOperations:
             if existing is not None and existing.name() == layer.name():
                 group.removeChildNode(node)
                 self._project().removeMapLayer(existing.id())
-        if layer.id() not in self._project().mapLayers():
-            self._project().addMapLayer(layer, False)
+        project = self._project()
+        project_crs = project.crs()
+        # A layer must never downgrade an already projected project to a geographic CRS
+        # (e.g. a WGS84 GeoJSON added to an Albers/CGCS2000 map).  QGIS may update the
+        # project CRS when the first layer is added, so capture and restore it around the add.
+        protected_crs = project_crs if (project_crs.isValid() and not project_crs.isGeographic()) else None
+        if layer.id() not in project.mapLayers():
+            project.addMapLayer(layer, False)
+        if protected_crs is not None:
+            if project.crs() != protected_crs:
+                project.setCrs(protected_crs)
+        elif not project.crs().isValid() and layer.crs().isValid():
+            project.setCrs(layer.crs())
         transparency = float(payload.get("transparency") or 0.0)
         layer.setOpacity(max(0.0, min(1.0, 1.0 - transparency / 100.0)))
         blend = _blend_enum(payload.get("blend_mode"))
@@ -377,7 +417,8 @@ class QgisOperations:
     def _style_raster(self, layer, kind: str, payload: Dict[str, Any]) -> None:
         provider = layer.dataProvider()
         band = 1
-        stats = provider.bandStatistics(band, QgsRasterBandStats.All)
+        stats = provider.bandStatistics(
+            band, enum_member((Qgis, QgsRasterBandStats), ("RasterBandStatistic", "Stats"), "All"))
         minimum = float(payload.get("min_value") if payload.get("min_value") is not None
                         else (stats.minimumValue if stats and math.isfinite(stats.minimumValue) else 0.0))
         maximum = float(payload.get("max_value") if payload.get("max_value") is not None
@@ -388,13 +429,14 @@ class QgisOperations:
         if kind == "raster_unique" and payload.get("unique_values"):
             classes = []
             for value, label, color in payload["unique_values"]:
-                classes.append(QgsPalettedRasterRenderer.ColorClass(int(value), str(label), _qcolor(color)))
+                classes.append(QgsPalettedRasterRenderer.Class(
+                    int(value), _qcolor(color), str(label)))
             layer.setRenderer(QgsPalettedRasterRenderer(provider, band, classes))
             return
         shader = QgsColorRampShader(minimum, maximum)
-        shader.setColorRampType(
-            QgsColorRampShader.Type.Discrete if kind == "raster_classify"
-            else QgsColorRampShader.Type.Interpolated)
+        shader.setColorRampType(enum_member(
+            (Qgis, QgsColorRampShader), ("ShaderInterpolationMethod", "Type"),
+            "Discrete" if kind == "raster_classify" else ("Interpolated", "Linear")))
         stops = []
         count = len(colors)
         for index, rgb in enumerate(colors):
@@ -425,7 +467,7 @@ class QgisOperations:
             hatch = QgsLinePatternFillSymbolLayer()
             hatch.setLineAngle(float(payload.get("hatch_angle_deg") or 45.0))
             hatch.setDistance(_pt_to_mm(payload.get("hatch_separation_pt") or 6.0, minimum_mm=1.2))
-            hatch.setDistanceUnit(QgsUnitTypes.RenderMillimeters)
+            hatch.setDistanceUnit(_render_unit())
             line = QgsLineSymbol.createSimple({
                 "color": _color_text(payload.get("hatch_rgb") or [120, 70, 55]),
                 "width": "%.3f" % _pt_to_mm(payload.get("hatch_width_pt") or 0.5),
@@ -445,7 +487,7 @@ class QgisOperations:
             for value, label, color in payload["unique_values"]:
                 symbol = QgsFillSymbol.createSimple({
                     "color": _color_text(color), "outline_color": "90,90,90", "outline_width": "0.2"})
-                categories.append(QgsCategorizedSymbolRenderer.Category(str(value), symbol, str(label)))
+                categories.append(QgsRendererCategory(str(value), symbol, str(label)))
             layer.setRenderer(QgsCategorizedSymbolRenderer(payload.get("field") or "value", categories))
         elif kind == "polygon_graduated" and payload.get("breaks"):
             breaks = payload["breaks"]
@@ -455,7 +497,7 @@ class QgisOperations:
                 symbol = QgsFillSymbol.createSimple({
                     "color": _color_text(colors[min(index, len(colors) - 1)]),
                     "outline_color": "110,110,110", "outline_width": "0.2"})
-                ranges.append(QgsGraduatedSymbolRenderer.Range(
+                ranges.append(QgsRendererRange(
                     float(breaks[index]), float(breaks[index + 1]), symbol,
                     "%s - %s" % (breaks[index], breaks[index + 1])))
             layer.setRenderer(QgsGraduatedSymbolRenderer(payload.get("field") or "value", ranges))
@@ -501,9 +543,15 @@ class QgisOperations:
         settings.enabled = True
         try:
             if geometry == 1:
-                settings.placement = QgsPalLayerSettings.Line
+                placement = enum_member((Qgis, QgsPalLayerSettings),
+                                        ("LabelPlacement", "Placement"), "Line", default=None)
             elif geometry == 2:
-                settings.placement = QgsPalLayerSettings.OverPoint
+                placement = enum_member((Qgis, QgsPalLayerSettings),
+                                        ("LabelPlacement", "Placement"), "OverPoint", default=None)
+            else:
+                placement = None
+            if placement is not None:
+                settings.placement = placement
         except Exception:
             pass
         fmt = QgsTextFormat()
@@ -528,10 +576,11 @@ class QgisOperations:
         existing = manager.layoutByName(name)
         if existing is not None:
             manager.removeLayout(existing)
+        self._layout_item_ids.pop(name, None)
         layout = QgsPrintLayout(project)
         layout.initializeDefaults()
         layout.setName(name)
-        layout.setUnits(QgsUnitTypes.LayoutMillimeters)
+        layout.setUnits(_layout_unit())
         page = layout.pageCollection().page(0)
         page.setPageSize("Custom")
         page.setPageSize(_size(width, height))
@@ -539,8 +588,48 @@ class QgisOperations:
         return layout
 
     @staticmethod
-    def _items(layout) -> List[Any]:
-        return [item for item in layout.items() if hasattr(item, "id")]
+    def _layout_key(layout) -> str:
+        return layout.name()
+
+    def _register_layout_item(self, layout, item) -> None:
+        """Add an item to the layout and record its id; no graphics-scene enumeration here."""
+        layout.addLayoutItem(item)
+        ids = self._layout_item_ids.setdefault(self._layout_key(layout), [])
+        element_id = item.id()
+        if element_id and element_id not in ids:
+            ids.append(element_id)
+
+    def _unregister_layout_item(self, layout, item_or_id) -> None:
+        element_id = item_or_id if isinstance(item_or_id, str) else item_or_id.id()
+        ids = self._layout_item_ids.get(self._layout_key(layout))
+        if ids and element_id in ids:
+            ids.remove(element_id)
+
+    def _remove_layout_item(self, layout, item) -> None:
+        """Remove and unregister in one place so the registry cannot outlive the item."""
+        self._unregister_layout_item(layout, item)
+        layout.removeLayoutItem(item)
+
+    def _registered_layout_ids(self, layout) -> List[str]:
+        """Registered ids plus standard ids found by itemById() on external legacy layouts."""
+        key = self._layout_key(layout)
+        ids = list(self._layout_item_ids.get(key) or [])
+        for candidate in STANDARD_LAYOUT_ELEMENT_IDS:
+            if candidate not in ids and layout.itemById(candidate) is not None:
+                ids.append(candidate)
+        alive = [element_id for element_id in ids
+                 if layout.itemById(element_id) is not None]
+        self._layout_item_ids[key] = alive
+        return alive
+
+    def _items(self, layout) -> List[Any]:
+        """Enumerate layout items through ids + itemById(); the scene iterator crashes QGIS 4.x."""
+        items = []
+        for element_id in self._registered_layout_ids(layout):
+            item = layout.itemById(element_id)
+            if item is not None:
+                items.append(item)
+        return items
 
     def _page_height(self, layout) -> float:
         return float(layout.pageCollection().page(0).pageSize().height())
@@ -549,11 +638,11 @@ class QgisOperations:
                       extent: Optional[Sequence[float]] = None) -> QgsLayoutItemMap:
         item = QgsLayoutItemMap(layout)
         item.setId(name)
-        layout.addLayoutItem(item)
+        self._register_layout_item(layout, item)
         _set_layout_rect(item, rect)
         item.setFrameEnabled(True)
         item.setFrameStrokeColor(QColor(35, 35, 35))
-        item.setFrameStrokeWidth(QgsLayoutMeasurement(0.35, QgsUnitTypes.LayoutMillimeters))
+        item.setFrameStrokeWidth(QgsLayoutMeasurement(0.35, _layout_unit()))
         item.setLayers(list(layers))
         item.setKeepLayerSet(True)
         if extent:
@@ -594,15 +683,22 @@ class QgisOperations:
         grid.setIntervalX(float(interval))
         grid.setIntervalY(float(interval))
         try:
-            grid.setStyle(QgsLayoutItemMapGrid.FrameAnnotationsOnly)
-            grid.setFrameStyle(QgsLayoutItemMapGrid.ExteriorTicks)
+            grid.setStyle(enum_member(
+                (Qgis, QgsLayoutItemMapGrid),
+                ("MapGridStyle", "DisplayMode", "GridStyle", "Style"),
+                ("FrameAnnotationsOnly", "FrameAndAnnotationsOnly")))
+            grid.setFrameStyle(enum_member(
+                (Qgis, QgsLayoutItemMapGrid), ("MapGridFrameStyle", "FrameStyle"),
+                "ExteriorTicks"))
             grid.setFrameWidth(1.5)
             grid.setFramePenSize(0.35)
             grid.setAnnotationEnabled(True)
             grid.setAnnotationPrecision(0)
             grid.setAnnotationFrameDistance(1.2)
             for fmt_name in ("DecimalWithSuffix", "DegreeMinuteSecondSuffix"):
-                fmt_enum = getattr(QgsLayoutItemMapGrid, fmt_name, None)
+                fmt_enum = enum_member(
+                    (Qgis, QgsLayoutItemMapGrid),
+                    ("MapGridAnnotationFormat", "AnnotationFormat"), fmt_name, default=None)
                 if fmt_enum is not None:
                     grid.setAnnotationFormat(fmt_enum)
                     break
@@ -623,7 +719,7 @@ class QgisOperations:
                    align: str = "left") -> QgsLayoutItemLabel:
         item = QgsLayoutItemLabel(layout)
         item.setId(name)
-        layout.addLayoutItem(item)
+        self._register_layout_item(layout, item)
         _set_layout_rect(item, rect)
         item.setText(text)
         font = QFont(_resolve_font_family("SimSun"))
@@ -642,10 +738,10 @@ class QgisOperations:
                         color=(25, 25, 25)) -> QgsLayoutItemShape:
         shape = QgsLayoutItemShape(layout)
         shape.setId(name)
-        layout.addLayoutItem(shape)
+        self._register_layout_item(layout, shape)
         _set_layout_rect(shape, rect)
         try:
-            shape.setShapeType(QgsLayoutItemShape.Rectangle)
+            shape.setShapeType(enum_member(QgsLayoutItemShape, "Shape", "Rectangle"))
             symbol = QgsFillSymbol.createSimple({
                 "style": "no", "outline_color": _color_text(color),
                 "outline_width": str(width)})
@@ -689,7 +785,9 @@ class QgisOperations:
                         mx = meta.get("max_value")
                         if mn is None or mx is None:
                             try:
-                                stats = layer.dataProvider().bandStatistics(1, QgsRasterBandStats.All)
+                                stats = layer.dataProvider().bandStatistics(
+                                    1, enum_member((Qgis, QgsRasterBandStats),
+                                                   ("RasterBandStatistic", "Stats"), "All"))
                                 mn = stats.minimumValue if mn is None else mn
                                 mx = stats.maximumValue if mx is None else mx
                             except Exception:
@@ -770,12 +868,10 @@ class QgisOperations:
         total_h = 92 + sum(ramp_h if e["type"] == "ramp" else row_h for e in entries) + 24
         width_px = 760
         height_px = max(240, total_h)
-        fmt = getattr(QImage, "Format_ARGB32", None)
-        image = QImage(width_px, height_px, fmt if fmt is not None else 5)
+        image = QImage(width_px, height_px, image_format_argb32())
         image.fill(QColor(255, 255, 255))
         painter = QPainter(image)
-        hints = getattr(QPainter, "RenderHint", None)
-        painter.setRenderHint(hints.Antialiasing if hints is not None else QPainter.Antialiasing, True)
+        painter.setRenderHint(painter_antialiasing(), True)
         painter.setPen(QColor(25, 25, 25))
         title_font = QFont(_resolve_font_family("Microsoft YaHei"))
         title_font.setPixelSize(34)
@@ -818,7 +914,7 @@ class QgisOperations:
             elif etype == "line":
                 pen = QPen(_qcolor(entry["color"]), 4)
                 if entry.get("dashed"):
-                    dash_style = getattr(getattr(Qt, "PenStyle", Qt), "DashLine", None)
+                    dash_style = enum_member(Qt, "PenStyle", "DashLine", default=None)
                     if dash_style is not None:
                         pen.setStyle(dash_style)
                 painter.setPen(pen)
@@ -871,23 +967,27 @@ class QgisOperations:
                     excluded: Optional[Sequence[str]] = None) -> QgsLayoutItemLegend:
         legend = QgsLayoutItemLegend(layout)
         legend.setId(name)
-        layout.addLayoutItem(legend)
+        self._register_layout_item(layout, legend)
         _set_layout_rect(legend, rect)
         legend.setLinkedMap(map_item)
         legend.setTitle(title)
         legend.setColumnCount(max(1, int(columns)))
         font = QFont(_resolve_font_family("SimSun"))
         font.setPointSizeF(float(item_pt))
-        legend.setStyleFont(QgsLegendStyle.SymbolLabel, font)
+        legend.setStyleFont(enum_member((Qgis, QgsLegendStyle),
+                                        ("LegendComponent", "Style"), "SymbolLabel"), font)
         title_font = QFont(_resolve_font_family("Microsoft YaHei"))
         title_font.setPointSizeF(float(item_pt) + 2.0)
-        legend.setStyleFont(QgsLegendStyle.Title, title_font)
+        legend.setStyleFont(enum_member((Qgis, QgsLegendStyle),
+                                        ("LegendComponent", "Style"), "Title"), title_font)
         try:
             legend.setAutoUpdateModel(False)
             root = legend.model().rootGroup()
+            raster_type = enum_member((Qgis, QgsMapLayer), "LayerType",
+                                      ("RasterLayer", "Raster"), default=None)
             for node in list(root.findLayers()):
                 layer = node.layer()
-                if layer is not None and layer.type() == QgsMapLayer.RasterLayer:
+                if layer is not None and raster_type is not None and layer.type() == raster_type:
                     root.removeLayer(layer)
             legend.adjustBoxSize()
         except Exception:
@@ -899,11 +999,11 @@ class QgisOperations:
                       divisions: int = 4, subdivisions: int = 2) -> QgsLayoutItemScaleBar:
         bar = QgsLayoutItemScaleBar(layout)
         bar.setId(name)
-        layout.addLayoutItem(bar)
+        self._register_layout_item(layout, bar)
         _set_layout_rect(bar, rect)
         bar.setLinkedMap(map_item)
         bar.setStyle("Single Box")
-        dist_unit = QgsUnitTypes.DistanceKilometers if unit == "kilometers" else QgsUnitTypes.DistanceMeters
+        dist_unit = _distance_unit(unit)
         bar.setUnits(dist_unit)
         bar.setUnitLabel("km" if unit == "kilometers" else "m")
         bar.setNumberOfSegments(max(1, int(divisions)))
@@ -912,7 +1012,9 @@ class QgisOperations:
             from qgis.core import QgsScaleBarSettings
             bar.setHeight(2.8)
             bar.setNumberOfSubdivisions(max(0, int(subdivisions)))
-            bar.setSegmentSizeMode(QgsScaleBarSettings.SegmentSizeFitWidth)
+            bar.setSegmentSizeMode(enum_member(
+                (Qgis, QgsScaleBarSettings), ("ScaleBarSegmentSizeMode", "SegmentSizeMode"),
+                ("SegmentSizeFitWidth", "FitWidth")))
             bar.setMinimumBarWidth(max(18.0, float(rect[2]) * 0.55))
             bar.setMaximumBarWidth(max(30.0, float(rect[2]) * 0.92))
             bar.update()
@@ -924,15 +1026,26 @@ class QgisOperations:
                 pass
         return bar
 
+    @staticmethod
+    def _north_arrow_png(style: str = "default") -> Path:
+        """Return the bundled high-resolution transparent PNG for a north arrow style.
+
+        Qt 6.11's SVG renderer blocks the GUI thread for minutes when a QgsLayoutItemPicture
+        is pointed at the SVG artwork, so layouts only ever receive the 300 DPI PNG that is
+        rendered from the same artwork.
+        """
+        filename = "compass_rose.png" if str(style or "").lower() == "compass_rose" else "north_arrow.png"
+        return ASSET_DIR / filename
+
     def _add_north_arrow(self, layout, name: str, rect: Sequence[float],
                          style: str = "default") -> QgsLayoutItemPicture:
-        asset = ASSET_DIR / ("compass_rose.svg" if style == "compass_rose" else "north_arrow.svg")
+        asset = self._north_arrow_png(style)
         picture = QgsLayoutItemPicture(layout)
         picture.setId(name)
-        layout.addLayoutItem(picture)
+        self._register_layout_item(layout, picture)
         _set_layout_rect(picture, rect)
         try:
-            picture.setResizeMode(QgsLayoutItemPicture.Zoom)
+            picture.setResizeMode(enum_member(QgsLayoutItemPicture, "ResizeMode", "Zoom"))
         except Exception:
             pass
         picture.setPicturePath(str(asset))
@@ -943,11 +1056,11 @@ class QgisOperations:
         if card:
             shape = QgsLayoutItemShape(layout)
             shape.setId(name + "_background")
-            layout.addLayoutItem(shape)
+            self._register_layout_item(layout, shape)
             pad = 1.5
             _set_layout_rect(shape, [rect[0] - pad, rect[1] - pad, rect[2] + 2 * pad, rect[3] + 2 * pad])
             try:
-                shape.setShapeType(QgsLayoutItemShape.Rectangle)
+                shape.setShapeType(enum_member(QgsLayoutItemShape, "Shape", "Rectangle"))
                 symbol = QgsFillSymbol.createSimple({"color": "255,255,255",
                                                      "outline_color": "90,90,90",
                                                      "outline_width": "0.6"})
@@ -956,7 +1069,7 @@ class QgisOperations:
                 pass
         picture = QgsLayoutItemPicture(layout)
         picture.setId(name)
-        layout.addLayoutItem(picture)
+        self._register_layout_item(layout, picture)
         _set_layout_rect(picture, rect)
         picture.setPicturePath(str(path))
         return picture
@@ -996,19 +1109,24 @@ class QgisOperations:
     # ------------------------------------------------------------------ assemble academic
     def assemble_academic(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         layout = self._layout(payload["layout_name"])
+        cleared = 0
         if payload.get("clear_existing", True):
             for item in list(self._items(layout)):
-                layout.removeLayoutItem(item)
+                self._remove_layout_item(layout, item)
+                cleared += 1
         group = self._group(payload["map_name"])
         layers = self._group_layers(group)
         if not layers:
             raise bp.ProtocolError(400, "INVALID_REQUEST", "map group has no layers")
-        if not self._project().crs().isValid() and layers[0].crs().isValid():
+        project_crs = self._project().crs()
+        if not project_crs.isValid() and layers[0].crs().isValid():
             self._project().setCrs(layers[0].crs())
+        warnings: List[str] = []
         page_h = self._page_height(layout)
         frame = payload.get("frame_rect") or [25.8, 22.8, 368.4, 242.4]
         frame_q = bp.pro_rect_to_qgis(frame, page_h)
         data_extent = payload.get("data_extent")
+        self._warn_on_projected_extent(data_extent, warnings)
         map_item = self._add_map_item(layout, "map_frame", frame_q, layers, data_extent)
         if payload.get("double_neatline", True):
             self._add_frame_rect(layout, "neatline_outer",
@@ -1069,7 +1187,28 @@ class QgisOperations:
         self._focus_canvas_and_open_layout(layout, map_item.extent(), bool(payload.get("open_view", True)))
         return {"layout": layout.name(), "map": payload["map_name"], "map_frame": "map_frame",
                 "assembled": True, "elements_created": [item.id() for item in self._items(layout)],
-                "cleared_elements": 0, "warnings": []}
+                "cleared_elements": cleared, "warnings": warnings}
+
+    def _warn_on_projected_extent(self, data_extent, warnings: List[str]) -> None:
+        """Warn when metric data_extent is combined with a geographic project CRS.
+
+        A silent blank map frame is far worse than an explicit hint: the caller passed
+        projected metres (|coordinate| > 360) while the layout map is still in degrees.
+        """
+        if not data_extent:
+            return
+        try:
+            values = [abs(float(value)) for value in list(data_extent)[:4]]
+        except (TypeError, ValueError):
+            return
+        if len(values) < 2 or not any(value > 360.0 for value in values):
+            return
+        crs = self._project().crs()
+        if crs.isValid() and crs.isGeographic():
+            warnings.append(
+                "data_extent looks like projected metres (|coordinate| > 360) but the project CRS "
+                "is geographic (%s); set a projected project CRS or pass a lon/lat extent, "
+                "otherwise the map frame may be empty" % (crs.authid() or "geographic"))
 
     def _focus_canvas_and_open_layout(self, layout: QgsPrintLayout, extent: Optional[QgsRectangle],
                                       open_view: bool) -> None:
@@ -1094,12 +1233,14 @@ class QgisOperations:
         layout = self._layout(payload["layout_name"])
         page_h = self._page_height(layout)
         created = []
+        warnings: List[str] = []
         first_extent = None
         for panel in payload.get("panels") or []:
             name = panel.get("name") or "panel"
             group = self._group(panel.get("map_name"))
             layers = self._group_layers(group)
             rect = bp.pro_rect_to_qgis(panel.get("rect") or [10, 10, 100, 80], page_h)
+            self._warn_on_projected_extent(panel.get("data_extent"), warnings)
             map_item = self._add_map_item(layout, name, rect, layers, panel.get("data_extent"))
             if first_extent is None:
                 first_extent = map_item.extent()
@@ -1107,7 +1248,7 @@ class QgisOperations:
             created.append(name)
         self._focus_canvas_and_open_layout(layout, first_extent, bool(payload.get("open_view", True)))
         return {"layout": layout.name(), "assembled": True, "elements_created": created,
-                "cleared_elements": 0, "warnings": []}
+                "cleared_elements": 0, "warnings": warnings}
 
     # ------------------------------------------------------------------ picture
     def add_picture(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1156,8 +1297,10 @@ class QgisOperations:
                                        item.fontColor().blue()]})
         elif isinstance(item, QgsLayoutItemLegend):
             kind = "legend"
-            title_font = item.styleFont(QgsLegendStyle.Title)
-            item_font = item.styleFont(QgsLegendStyle.SymbolLabel)
+            title_font = item.styleFont(enum_member((Qgis, QgsLegendStyle),
+                                                    ("LegendComponent", "Style"), "Title"))
+            item_font = item.styleFont(enum_member((Qgis, QgsLegendStyle),
+                                                   ("LegendComponent", "Style"), "SymbolLabel"))
             data.update({"map_frame": "map_frame", "title": item.title(),
                          "columns": item.columnCount(), "title_size_pt": title_font.pointSizeF(),
                          "item_size_pt": item_font.pointSizeF(), "items": []})
@@ -1233,8 +1376,7 @@ class QgisOperations:
                 item.setFontColor(_qcolor(edit["color_rgb"]))
         elif isinstance(item, QgsLayoutItemScaleBar):
             if edit.get("scalebar_unit"):
-                item.setUnits(QgsUnitTypes.DistanceKilometers if edit["scalebar_unit"] == "kilometers"
-                              else QgsUnitTypes.DistanceMeters)
+                item.setUnits(_distance_unit(edit["scalebar_unit"]))
             if edit.get("scalebar_divisions"):
                 item.setNumberOfSegments(int(edit["scalebar_divisions"]))
             if edit.get("scalebar_subdivisions") is not None:
@@ -1250,20 +1392,29 @@ class QgisOperations:
             if edit.get("legend_columns"):
                 item.setColumnCount(int(edit["legend_columns"]))
             if edit.get("legend_title_pt"):
-                font = item.styleFont(QgsLegendStyle.Title)
+                font = item.styleFont(enum_member((Qgis, QgsLegendStyle),
+                                                  ("LegendComponent", "Style"), "Title"))
                 font.setPointSizeF(float(edit["legend_title_pt"]))
-                item.setStyleFont(QgsLegendStyle.Title, font)
+                item.setStyleFont(enum_member((Qgis, QgsLegendStyle),
+                                              ("LegendComponent", "Style"), "Title"), font)
             if edit.get("legend_item_pt"):
-                font = item.styleFont(QgsLegendStyle.SymbolLabel)
+                font = item.styleFont(enum_member((Qgis, QgsLegendStyle),
+                                                  ("LegendComponent", "Style"), "SymbolLabel"))
                 font.setPointSizeF(float(edit["legend_item_pt"]))
-                item.setStyleFont(QgsLegendStyle.SymbolLabel, font)
+                item.setStyleFont(enum_member((Qgis, QgsLegendStyle),
+                                              ("LegendComponent", "Style"), "SymbolLabel"), font)
         elif isinstance(item, QgsLayoutItemPicture) and edit.get("north_arrow_style"):
-            asset = ASSET_DIR / ("compass_rose.svg" if edit["north_arrow_style"] == "compass_rose"
-                                 else "north_arrow.svg")
+            asset = self._north_arrow_png(edit["north_arrow_style"])
             item.setPicturePath(str(asset))
         elif isinstance(item, QgsLayoutItemMap):
             if edit.get("graticule_interval") or edit.get("graticule_visible") is not None:
-                for grid in item.grids():
+                # SIP 6 grid iterators can dangle after the next scene mutation; index the
+                # collection explicitly and validate every returned grid.
+                grids = item.grids()
+                for index in range(grids.size()):
+                    grid = grids.grid(index)
+                    if grid is None:
+                        continue
                     if edit.get("graticule_interval"):
                         grid.setIntervalX(float(edit["graticule_interval"]))
                         grid.setIntervalY(float(edit["graticule_interval"]))
@@ -1359,7 +1510,7 @@ class QgisOperations:
             settings = QgsLayoutExporter.ImageExportSettings()
             settings.dpi = dpi
             result = exporter.exportToImage(str(output), settings)
-        if result != QgsLayoutExporter.Success:
+        if result != enum_member(QgsLayoutExporter, "ExportResult", "Success"):
             raise bp.ProtocolError(500, "EXPORT_FAILED", "QGIS layout export failed (%s)" % result)
         return {"layout": layout.name(), "output_path": str(output), "dpi": dpi,
                 "exported": True, "bytes": output.stat().st_size if output.exists() else 0}

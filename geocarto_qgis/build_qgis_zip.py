@@ -102,6 +102,17 @@ def audit() -> list:
         problems.append("http_server.py must mount QTcpServer on the main event loop")
     if "pro_rect_to_qgis" not in protocol or "qgis_rect_to_pro" not in protocol:
         problems.append("bridge_protocol.py must expose the Pro/QGIS rect transforms")
+    operations = (ROOT / "qgis_operations.py").read_text(encoding="utf-8")
+    # QGIS 4.4 / PyQt6 aborts with 0xc0000005 when these SIP iterators are materialised.
+    for forbidden in ("layout.items(", "in item.grids("):
+        if forbidden in operations:
+            problems.append("qgis_operations.py must not contain the crash-prone %r" % forbidden)
+    for forbidden in ("north_arrow.svg", "compass_rose.svg"):
+        if forbidden in operations:
+            problems.append("qgis_operations.py must render the PNG north arrow, not %s" % forbidden)
+    for asset in ("assets/north_arrow.png", "assets/compass_rose.png"):
+        if not (ROOT / asset).is_file():
+            problems.append("missing bundled high-resolution north arrow asset: %s" % asset)
     return problems
 
 
