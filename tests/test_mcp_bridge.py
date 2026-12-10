@@ -817,7 +817,7 @@ class MCPProtocolTests(unittest.TestCase):
         self.assertEqual(result['capabilities'], {'tools': {}})
         self.assertEqual(result['serverInfo'], {'name': SERVER_NAME, 'version': SERVER_VERSION})
         self.assertEqual(SERVER_NAME, 'geocarto-pro')
-        self.assertEqual(SERVER_VERSION, '0.8.0')
+        self.assertEqual(SERVER_VERSION, '0.8.1')
 
     def test_initialize_captures_client_agent_identity(self):
         bridge = ProHttpBridgeClient()

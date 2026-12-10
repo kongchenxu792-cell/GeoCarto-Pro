@@ -63,7 +63,7 @@ class BridgeConsoleDialog(QDialog):
         credit.setAlignment(align_left())
         footer.addWidget(credit)
         footer.addStretch(1)
-        version = QLabel("v0.8.0 · QGIS 3.28+ · Qt5/Qt6")
+        version = QLabel("v0.8.1 · QGIS 3.28–4.4+ · Qt5/Qt6")
         version.setAlignment(align_center())
         footer.addWidget(version)
         layout.addLayout(footer)

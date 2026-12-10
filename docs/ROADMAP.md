@@ -66,6 +66,13 @@ GeoCarto-Pro 聚焦 **AI Agent × ArcGIS Pro 活 UI 学术出版级制图** 核�
 
 ---
 
+## v0.8.1 Hotfix（T32 / T33 QGIS 4.4 / PyQt6 崩溃根治与 Windows 中文 MCP 加固 · **已验收发版 `v0.8.1`**）
+
+- **T32（`seanettle` + 中枢审阅热修 · 已合入）**：针对社区反馈的 **QGIS 4.4.0 / Qt 6.11 / PyQt6** 生产崩溃日志，一次性根治 5 项高危问题：全量 Qt5/Qt6 作用域枚举兼容（含 PyQt6 `QImage.Format.Format_ARGB32` 与 `QPainter.CompositionMode.CompositionMode_Multiply`）、修复全版本通用 `QgsRendererCategory` 与 `QgsPalettedRasterRenderer.Class(val, color, label)` 唯一值渲染器 Bug、彻底移除触发 `0xc0000005` 的 `layout.items()` 与 `in item.grids()`（改用元素 ID 登记表 + `itemById()` 与索引访问）、内置高清透明 PNG 指北针绕开 Qt 6.11 SVG 卡死、投影 CRS 保护与米制范围告警，并将 `admin_boundary_engine.py` 离线地名表扩充至 **34 省级 + 全部 333 地级行政区**。
+- **T33（`dsh` + 中枢加固 · 已合入）**：`mcp_server.py` 与 `scripts/mcp_server.py` 启动即强制 `stdin/stdout/stderr` 走 UTF-8（含 `TextIOWrapper` 回退与写字节兜底），`setup_mcp.py` 默认注入 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`，彻底根治简体中文 Windows `cp936` 下 MCP 参数乱码问题，并补全离线确定性 `gbk` 子进程回归测试。
+
+---
+
 ## 下一阶段规划（v0.9.0 候选方向）
 
 1. **上架 QGIS 官方插件仓库（plugins.qgis.org）**，开启全球开源 GIS 自然流量；

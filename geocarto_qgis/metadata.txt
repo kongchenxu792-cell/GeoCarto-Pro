@@ -2,7 +2,7 @@
 name=GeoCarto HTTP Bridge
 description=Localhost HTTP bridge that lets GeoCarto-Pro MCP tools drive a live QGIS UI for publication cartography.
 about=GeoCarto-Pro × QGIS native live-UI bridge. 17 localhost endpoints, Qt5/Qt6 compatible, no third-party Python dependencies.
-version=0.8.0
+version=0.8.1
 qgisMinimumVersion=3.28
 qgisMaximumVersion=4.99
 supportsQt6=True
