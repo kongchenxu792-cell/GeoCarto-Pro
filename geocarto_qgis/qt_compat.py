@@ -118,8 +118,11 @@ def enum_member(owner, group, member, default=_MISSING):
             if scope is None:
                 continue
             for candidate_member in members:
-                if hasattr(scope, candidate_member):
-                    return getattr(scope, candidate_member)
+                # PyQt6 retains C++ prefixes inside scoped enums for several QtGui types
+                # (e.g. QImage.Format.Format_ARGB32, QPainter.CompositionMode.CompositionMode_Multiply).
+                for scoped_name in (candidate_member, "%s_%s" % (scope_name, candidate_member)):
+                    if hasattr(scope, scoped_name):
+                        return getattr(scope, scoped_name)
         for scope_name in groups:
             for candidate_member in members:
                 for flat_name in ("%s_%s" % (scope_name, candidate_member), candidate_member):
@@ -133,13 +136,13 @@ def enum_member(owner, group, member, default=_MISSING):
 
 
 def image_format_argb32():
-    """QImage ARGB32 format on PyQt5 (``Format_ARGB32``) and PyQt6 (``Format.ARGB32``).
+    """QImage ARGB32 format on PyQt5 (``Format_ARGB32``) and PyQt6 (``Format.Format_ARGB32``).
 
     The old ``getattr(QImage, "Format_ARGB32", None)`` fallback to the integer ``5`` is
     rejected by PyQt6 and aborts QGIS 4.x with an access violation, so this helper is the
     only supported way to obtain the format.
     """
-    return enum_member(QtGui.QImage, "Format", "ARGB32")
+    return enum_member(QtGui.QImage, "Format", ("Format_ARGB32", "ARGB32"))
 
 
 def painter_antialiasing():

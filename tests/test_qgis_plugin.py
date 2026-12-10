@@ -513,6 +513,30 @@ class PyQgisSmokeTests(unittest.TestCase):
         self.assertTrue(assembled["warnings"])
         self.assertIn("projected", assembled["warnings"][0])
 
+    def test_pyqt6_scoped_prefixed_enums_resolve_without_flat_fallback(self):
+        from geocarto_qgis.qt_compat import enum_member
+
+        class _StrictPyQt6Image:
+            class Format:
+                Format_ARGB32 = object()
+
+        class _StrictPyQt6Painter:
+            class CompositionMode:
+                CompositionMode_Multiply = object()
+
+        self.assertIs(
+            enum_member(_StrictPyQt6Image, "Format", ("Format_ARGB32", "ARGB32")),
+            _StrictPyQt6Image.Format.Format_ARGB32,
+        )
+        self.assertIs(
+            enum_member(_StrictPyQt6Image, "Format", "ARGB32"),
+            _StrictPyQt6Image.Format.Format_ARGB32,
+        )
+        self.assertIs(
+            enum_member(_StrictPyQt6Painter, "CompositionMode", "Multiply"),
+            _StrictPyQt6Painter.CompositionMode.CompositionMode_Multiply,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
